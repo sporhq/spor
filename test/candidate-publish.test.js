@@ -227,6 +227,68 @@ test("publish 'both' after an adopting bundle door pushes the ADOPTED commit, so
   assert.deepStrictEqual(r.candidate.references.map((x) => x.commit), [repo.commit, repo.commit]);
 });
 
+// The 'both' order puts the IMMUTABLE bundle door first, so a redo must read
+// what every door holds BEFORE either writes: otherwise it bundles the minted
+// tip, finds the earlier attempt's ancestor on the branch, and every retry
+// replays the same split (the review's F1).
+function bareRemote(t, repo) {
+  const remoteDir = scratch(t, "cand-remote");
+  execFileSync("git", ["init", "-q", "--bare", remoteDir], { env: gitEnv(), stdio: "ignore" });
+  repo.g("remote", "add", "origin", pathToFileURL(remoteDir).href);
+  return remoteDir;
+}
+const lsRemote = (dir, ref) => execFileSync("git", ["ls-remote", dir, ref], { env: gitEnv(), encoding: "utf8" }).trim().split(/\s/)[0];
+
+test("publish 'both' with an EMPTY bundle key and the branch holding the earlier ancestor adopts it before the bundle is written", async (t) => {
+  const repo = producerRepo(t);
+  const store = pathToFileURL(scratch(t, "cand-store")).href;
+  const remoteDir = bareRemote(t, repo);
+  const first = await publisher.publishCandidate(mintFor(repo), { cwd: repo.dir, publish: "branch", remote: "origin" });
+  assert.strictEqual(first.ok, true, first.reason);
+  repo.g("commit", "-q", "--allow-empty", "-m", "chore: empty");
+  const tip = repo.g("rev-parse", "HEAD");
+  const redo = mintFor(repo, { commit: tip });
+  const opts = { cwd: repo.dir, publish: "both", bundleStore: store, remote: "origin" };
+
+  const r = await publisher.publishCandidate(redo, opts);
+  assert.strictEqual(r.ok, true, r.reason);
+  assert.strictEqual(r.candidate.commit, repo.commit, "first published wins");
+  assert.deepStrictEqual(r.candidate.commits_seen, [tip]);
+  assert.deepStrictEqual(r.candidate.references.map((x) => x.commit), [repo.commit, repo.commit]);
+  assert.deepStrictEqual(r.candidate.publish_attempts.map((a) => a.outcome), ["published", "adopted"]);
+  assert.strictEqual(lsRemote(remoteDir, first.candidate.reference.ref), repo.commit, "the earlier ref is never moved");
+  const got = readerObtains(t, r.candidate.reference, { candidateId: redo.candidate_id, base: "main", from: repo.dir });
+  assert.strictEqual(got.commit, repo.commit);
+
+  // And a retry of the same redo converges to the same pin, not a conflict.
+  const again = await publisher.publishCandidate(redo, opts);
+  assert.strictEqual(again.ok, true, again.reason);
+  assert.strictEqual(again.candidate.commit, repo.commit);
+});
+
+test("publish 'both' over an already-split id (bundle at the redo tip, branch at the ancestor) fast-forwards the branch, never a permanent conflict", async (t) => {
+  const repo = producerRepo(t);
+  const store = pathToFileURL(scratch(t, "cand-store")).href;
+  const remoteDir = bareRemote(t, repo);
+  const first = await publisher.publishCandidate(mintFor(repo), { cwd: repo.dir, publish: "branch", remote: "origin" });
+  assert.strictEqual(first.ok, true, first.reason);
+  repo.g("commit", "-q", "--allow-empty", "-m", "chore: empty");
+  const tip = repo.g("rev-parse", "HEAD");
+  const redo = mintFor(repo, { commit: tip });
+  // The split an earlier pass left: the immutable bundle already holds the tip.
+  const bundled = await publisher.publishCandidate(redo, { cwd: repo.dir, publish: "bundle", bundleStore: store });
+  assert.strictEqual(bundled.ok, true, bundled.reason);
+  assert.strictEqual(bundled.candidate.reference.commit, tip);
+
+  const r = await publisher.publishCandidate(redo, { cwd: repo.dir, publish: "both", bundleStore: store, remote: "origin" });
+  assert.strictEqual(r.ok, true, r.reason);
+  assert.strictEqual(r.candidate.commit, tip, "the immutable bundle's commit is the pin");
+  assert.deepStrictEqual(r.candidate.references.map((x) => x.commit), [tip, tip]);
+  assert.deepStrictEqual(r.candidate.publish_attempts.map((a) => a.outcome), ["replayed", "advanced"]);
+  assert.strictEqual(lsRemote(remoteDir, first.candidate.reference.ref), tip, "fast-forwarded to the pin");
+  repo.g("merge-base", "--is-ancestor", repo.commit, tip);
+});
+
 test("adoptPublishedCommit moves the minted commit to commits_seen and never mutates its input", () => {
   const c = { candidate_id: "cand-x", commit: "b".repeat(40), commits_seen: ["a".repeat(40)] };
   const out = candidate.adoptPublishedCommit(c, "a".repeat(40));

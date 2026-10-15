@@ -1375,8 +1375,17 @@ Four properties the publisher is built around:
   of this same candidate — a redo whose tip adds only empty commits — and is
   ADOPTED (outcome `adopted`: the stored commit becomes the pin, the minted one
   joins `commits_seen`, every later door publishes the adopted commit;
-  issue-spor-candidate-id-collides-on-same-tree-different-commit); anything
-  else is a `publish-conflict`. Deliberately **not** a byte comparison: `git bundle
+  issue-spor-candidate-id-collides-on-same-tree-different-commit). Under
+  `both` the doors are READ before either writes, because the bundle door goes
+  first and its object can never be rewritten: the pin is the commit an
+  occupied bundle holds, else the one an occupied branch ref holds, else the
+  minted tip — so an empty bundle key beside a branch holding the earlier
+  ancestor bundles that ancestor rather than splitting the id across two
+  commits. A split an earlier pass already left (bundle at the redo's tip,
+  branch at its same-tree ancestor) is healed by FAST-FORWARDING the branch
+  ref to the bundle's commit under a compare-and-swap lease naming the
+  ancestor (outcome `advanced`; never a force — the ancestor stays reachable).
+  Anything else is a `publish-conflict`. Deliberately **not** a byte comparison: `git bundle
   create` is not byte-reproducible (threaded delta search repacks differently
   run to run), so comparing bytes would call the designed retry corruption and
   poison the id permanently. A `file://` put is a hardlink of a FINISHED temp
