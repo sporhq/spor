@@ -407,6 +407,157 @@ test("the self-contained bundle never clobbers or deletes a ref it did not creat
   assert.strictEqual(g("for-each-ref", ref), "", "the candidate ref it made is still cleaned up");
 });
 
+// A repo whose history AND snapshot are heavy (the spor-server shape,
+// issue-spor-candidate-bundle-over-asset-cap-for-large-repos): a large
+// incompressible blob added and deleted before the base, another one sitting
+// unchanged in the base's tree, and an implementer branch that changes a path
+// full of pattern metacharacters and merges a side branch forked below the
+// base — so the cut must include that side branch's parent too, or the heavy
+// history rides along.
+function heavyHistoryRepo(t) {
+  const dir = scratch(t, "cand-asset-heavy");
+  execFileSync("git", ["init", "-q", "-b", "main", dir], { env: gitEnv(), stdio: "ignore" });
+  const g = (...args) => execFileSync("git", ["-C", dir, ...args], { env: gitEnv(), encoding: "utf8" }).trim();
+  g("config", "user.email", "t@t");
+  g("config", "user.name", "Test");
+  fs.writeFileSync(path.join(dir, "a.txt"), "one\n");
+  fs.writeFileSync(path.join(dir, "heavy.bin"), crypto.randomBytes(256 * 1024));
+  g("add", "-A");
+  g("commit", "-q", "-m", "heavy");
+  fs.rmSync(path.join(dir, "heavy.bin"));
+  g("add", "-A");
+  g("commit", "-q", "-m", "drop heavy");
+  const fork = g("rev-parse", "HEAD");
+  fs.writeFileSync(path.join(dir, "c.txt"), "trusted\n");
+  fs.writeFileSync(path.join(dir, "snapshot.bin"), crypto.randomBytes(256 * 1024));
+  fs.writeFileSync(path.join(dir, "we ird [x]!.txt"), "before\n");
+  g("add", "-A");
+  g("commit", "-q", "-m", "trusted");
+  const base = g("rev-parse", "HEAD");
+  g("checkout", "-q", "-b", "side", fork);
+  fs.writeFileSync(path.join(dir, "side.txt"), "side\n");
+  g("add", "-A");
+  g("commit", "-q", "-m", "side");
+  g("checkout", "-q", "-b", "impl", base);
+  fs.writeFileSync(path.join(dir, "b.txt"), "two\n");
+  fs.writeFileSync(path.join(dir, "we ird [x]!.txt"), "after\n");
+  g("add", "-A");
+  g("commit", "-q", "-m", "work");
+  g("merge", "-q", "--no-edit", "side");
+  return { dir, base, fork, commit: g("rev-parse", "HEAD"), tree: g("rev-parse", "HEAD^{tree}") };
+}
+
+// Read an uploaded bundle the way a server with NO checkout must: list its
+// refs, declare the cut commits shallow, fetch with object checking on.
+function readAnchored(t, body, cand) {
+  const dir = scratch(t, "cand-asset-reader");
+  const file = path.join(dir, "upload.bundle");
+  fs.writeFileSync(file, body);
+  const repo = path.join(dir, "empty.git");
+  execFileSync("git", ["init", "-q", "--bare", repo], { env: gitEnv(), stdio: "ignore" });
+  const g = (...args) => execFileSync("git", ["-C", repo, ...args], { env: gitEnv(), encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  g("bundle", "verify", file);
+  const prefix = publisher.candidateShallowPrefix(cand.candidate_id);
+  const cut = g("bundle", "list-heads", file)
+    .split("\n")
+    .map((l) => l.split(" "))
+    .filter(([, name]) => name && name.startsWith(prefix))
+    .map(([sha]) => sha);
+  fs.writeFileSync(path.join(repo, "shallow"), cut.map((sha) => `${sha}\n`).join(""));
+  // The filter in the header makes it a partial clone; its promisor is
+  // unreachable, so a blob the bundle lacks is an error, never a lazy fetch.
+  assert.match(fs.readFileSync(file).subarray(0, 512).toString("latin1"), /\n@filter=sparse:oid=[0-9a-f]{40}\n/);
+  g("config", "extensions.partialClone", "bundle");
+  g("config", "remote.bundle.promisor", "true");
+  g("config", "remote.bundle.url", "https://promisor.invalid/");
+  g("config", "protocol.allow", "never");
+  g("config", "protocol.file.allow", "always");
+  g("-c", "transfer.fsckObjects=true", "fetch", "--no-tags", "-q", file, "+refs/*:refs/bundle/*");
+  return { g, cut };
+}
+
+test("a full-history bundle over the cap is cut at the declared base to the changed paths: it uploads under the cap and an empty repo reads the diff from it", async (t) => {
+  const stub = await startStub();
+  t.after(stub.close);
+  const repo = heavyHistoryRepo(t);
+  const store = pathToFileURL(scratch(t, "cand-asset-store")).href;
+  const cand = mintFor(repo);
+  const cap = 128 * 1024;
+  const r = await publisher.publishCandidate(cand, {
+    cwd: repo.dir,
+    publish: "bundle",
+    bundleStore: store,
+    assetMaxBytes: cap,
+    uploadAsset: candidateAssetUploader(remoteCfg(stub.url), { slug: "spor" }),
+  });
+  assert.strictEqual(r.ok, true, r.reason);
+  const a = r.candidate.asset;
+  assert.ok(a, r.candidate.asset_error && r.candidate.asset_error.reason);
+  assert.strictEqual(r.candidate.asset_error, undefined);
+  assert.strictEqual(a.history, "anchored");
+  assert.strictEqual(a.base, repo.base);
+  assert.strictEqual(stub.uploads.length, 1);
+  assert.ok(a.bytes <= cap, `${a.bytes} bytes is under the ${cap}-byte cap`);
+  assert.strictEqual(a.digest, shaBytes(stub.bodies[0]));
+
+  // The reader: the cut is self-described — the base AND the side branch's
+  // fork parent — and from it alone the commit, tree, ancestry and diff read.
+  const { g, cut } = readAnchored(t, stub.bodies[0], cand);
+  assert.deepStrictEqual(cut.slice().sort(), [repo.base, repo.fork].sort());
+  assert.strictEqual(g("rev-parse", `${cand.commit}^{commit}`), cand.commit);
+  assert.strictEqual(g("rev-parse", `${cand.commit}^{tree}`), cand.tree);
+  assert.strictEqual(g("rev-parse", `refs/bundle/spor/candidate-bases/${cand.candidate_id}`), repo.base);
+  g("merge-base", "--is-ancestor", repo.base, cand.commit);
+  assert.deepStrictEqual(g("diff", "--name-only", "-z", repo.base, cand.commit).split("\0").filter(Boolean).sort(), ["b.txt", "side.txt", "we ird [x]!.txt"]);
+  // The whole diff computes, both sides of the metacharacter path included.
+  const patch = g("diff", "--no-renames", repo.base, cand.commit);
+  assert.match(patch, /^-before$/m);
+  assert.match(patch, /^\+after$/m);
+  // Neither heavy blob left the box: not the pre-base one, not the unchanged one.
+  assert.throws(() => g("cat-file", "-e", `${repo.fork}~1:heavy.bin`));
+  assert.throws(() => g("cat-file", "-e", `${repo.base}:snapshot.bin`));
+  assert.ok(a.bytes < 64 * 1024, `${a.bytes} bytes carries neither heavy blob`);
+
+  // And the producing checkout gained no ref and no shallow state.
+  const left = execFileSync("git", ["-C", repo.dir, "for-each-ref", "refs/spor"], { env: gitEnv(), encoding: "utf8" }).trim();
+  assert.strictEqual(left, "");
+  assert.strictEqual(fs.existsSync(path.join(repo.dir, ".git", "shallow")), false);
+});
+
+test("a small repo still uploads its FULL-history bundle — the anchored cut is only the over-cap fallback", async (t) => {
+  const stub = await startStub();
+  t.after(stub.close);
+  const { r } = await publishWith(t, candidateAssetUploader(remoteCfg(stub.url), { slug: "spor" }));
+  assert.strictEqual(r.ok, true, r.reason);
+  assert.strictEqual("history" in r.candidate.asset, false);
+  const heads = stub.bodies[0].toString("latin1").split("\n\n")[0];
+  assert.doesNotMatch(heads, /candidate-shallow/);
+});
+
+test("an anchored bundle still over the cap is too_large with both sizes, and is not retried", async (t) => {
+  let called = 0;
+  const repo = heavyHistoryRepo(t);
+  const store = pathToFileURL(scratch(t, "cand-asset-store")).href;
+  const r = await publisher.publishCandidate(mintFor(repo), {
+    cwd: repo.dir,
+    publish: "bundle",
+    bundleStore: store,
+    assetMaxBytes: 64,
+    uploadAsset: async () => {
+      called++;
+      return { ok: true, asset: {} };
+    },
+  });
+  assert.strictEqual(r.ok, true, r.reason);
+  assert.strictEqual(called, 0);
+  const e = r.candidate.asset_error;
+  assert.strictEqual(e.code, "too_large");
+  assert.ok(e.full_bytes > e.bytes, "the anchored bundle is the smaller one");
+  assert.ok(e.bytes > 64);
+  assert.match(e.reason, /even anchored at its declared base with only its changed paths' blobs/);
+  assert.strictEqual(publisher.assetUploadOwed(r.candidate), false);
+});
+
 test("the approval item binds the candidate's asset only when it is the judged commit", () => {
   const head = "a".repeat(40);
   const asset = { id: "art-asset-1", uri: `spor-asset:art-asset-1@sha256:${"b".repeat(64)}`, digest: `sha256:${"b".repeat(64)}` };
