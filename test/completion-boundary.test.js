@@ -645,6 +645,44 @@ test("reconcileCompletion re-derives the debt from settled state every pass: a b
   assert.equal(await shell.reconcileCompletion({ record: { run_id: "legacy", gate_state: "passed" }, deps: stale.deps }), null, "a legacy record is never touched");
 });
 
+test("completedElsewhere: a released terminal item resolved by anyone, or given up with nothing of ours, retires the record; a hold, an open item or our own edge on an abandoned item does not", () => {
+  const rec = record({ gates_state: "passed" });
+  const done = { status: "done", execution: "", terminal: true, inbound: [{ by: "art-person", edge: "resolves" }], resolvedBy: "art-person" };
+  assert.match(completion.completedElsewhere({ record: rec, item: done }), /^completed elsewhere — debt retired: task-x already reads 'done' with no execution hold, resolved by art-person$/);
+  assert.match(completion.completedElsewhere({ record: rec, item: { ...done, inbound: [], resolvedBy: null }, own: { id: "art-completion-x", resolvesEdge: true } }), /resolved by our resolver art-completion-x/);
+  assert.equal(completion.completedElsewhere({ record: rec, item: { ...done, inbound: [], resolvedBy: null } }), null, "terminal with no resolving edge at all: not evidence of a completion");
+  assert.equal(completion.completedElsewhere({ record: rec, item: { ...done, execution: "exec-0123456789abcdef" } }), null, "our hold still stands");
+  assert.equal(completion.completedElsewhere({ record: rec, item: { ...done, execution: "exec-other" } }), null, "another execution holds it");
+  assert.equal(completion.completedElsewhere({ record: rec, item: { ...done, status: "open", terminal: false } }), null);
+  assert.match(completion.completedElsewhere({ record: rec, item: { status: "abandoned", execution: "", terminal: true, giveUp: true, inbound: [] } }), /given up elsewhere — debt retired: task-x reads 'abandoned', no longer carries its hold/);
+  assert.equal(completion.completedElsewhere({ record: rec, item: { status: "abandoned", execution: "", terminal: true, giveUp: true, inbound: [] }, own: { id: "art-completion-x", resolvesEdge: true } }), null, "our edge on an abandoned item is a withdraw, not a retirement");
+  assert.equal(completion.completedElsewhere({ record: { run_id: "legacy" }, item: done }), null, "a legacy record is never touched");
+  assert.equal(completion.completedElsewhere({ record: rec, item: null }), null);
+});
+
+test("reconcileCompletion retires a record whose item settled elsewhere in ONE stamp (debt cleared + consumed), and the next pass is skipped without a read", async () => {
+  const g = fakeGraph({ status: "done", execution: "", inbound: [{ by: "art-person", edge: "resolves" }] });
+  g.rec.completion_debt = "write";
+  const lines = [];
+  const res = await shell.reconcileCompletion({ record: g.rec, deps: g.deps, log: (l) => lines.push(l) });
+  assert.equal(res.settled, "consumed");
+  assert.equal(res.debt, null);
+  assert.equal(g.state.stamps.length, 1, "one stamp: never cleared-then-consumed");
+  assert.equal(g.state.stamps[0].completion_debt, null);
+  assert.ok(g.state.stamps[0].completion_consumed_at);
+  assert.match(lines.join("\n"), /completed elsewhere — debt retired: task-x already reads 'done'/);
+  assert.equal(g.state.casCalls, 0, "nothing written on the item");
+  assert.equal(await shell.reconcileCompletion({ record: g.rec, deps: g.deps }), null, "settled: skipped");
+  // A stamp that does not land leaves the record as it was: the next pass
+  // re-derives the same retirement from the graph.
+  const lost = fakeGraph({ status: "done", execution: "", inbound: [{ by: "art-person", edge: "resolves" }] });
+  lost.deps.stamp = () => null;
+  await shell.reconcileCompletion({ record: lost.rec, deps: lost.deps });
+  assert.equal(lost.rec.completion_consumed_at ?? null, null);
+  lost.deps.stamp = (patch) => Object.assign(lost.rec, patch);
+  assert.equal((await shell.reconcileCompletion({ record: lost.rec, deps: lost.deps })).settled, "consumed");
+});
+
 test("a refusal writes NO resolving edge and clears NO hold: the dependent stays blocked (§4.4)", async () => {
   const g = fakeGraph();
   g.rec.gates_state = "failed";

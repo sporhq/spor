@@ -1195,6 +1195,80 @@ test("bin/spor.js callers stop at an execution THIS process lost: the gate pipel
   }
 });
 
+// issue-spor-work-owed-completion-retried-forever-on-terminal-execution: a
+// person completed the item elsewhere and released its execution, so the
+// store refuses every claim (`execution_terminal`). The reconciler used to
+// re-claim it and log "the completion is left owed" every pass forever.
+async function terminalExecutionFixture(name, { item }) {
+  // One item per fixture: execution ids are content-addressed, and the
+  // reconciler remembers a terminal execution for the life of the process.
+  const node = `task-${name}`;
+  const fake = await startFakeExecutionServer({ nodes: { [node]: itemNode(node), "factory-t": itemNode("factory-t") } });
+  const home = tmp(name);
+  const cfg = remoteCfg(home, fake.base);
+  const factory = factoryOf({ factory: "t", trusted_ref: "main", gates: [{ id: "acceptance", kind: "command", command: "true" }], completion: { by: "controller", after: "gates" } });
+  const held = await spor.claimExecutionHold(cfg, { id: node }, factory, { home });
+  assert.equal(held.ok, true, held.reason);
+  const record = { run_id: `run-${name}`, node_id: node, state: "done", gate_state: "passed", gates_state: "passed", ...held.recordFields };
+  const rp = dispatchRuns.runPaths(home, record.run_id);
+  fs.mkdirSync(path.dirname(rp.record), { recursive: true });
+  fs.writeFileSync(rp.record, JSON.stringify(record));
+  const id = record.impl_claim.execution_id;
+  // The person's release: the execution goes terminal in the store.
+  const person = spor.executionReporter(cfg, record, { home });
+  assert.equal((await person.resume()).ok, true);
+  assert.equal((await person.release()).ok, true);
+  person.leave();
+  if (item === "done-elsewhere") {
+    fake.state.nodes.set(node, itemNode(node, { status: "done" }));
+    fake.state.resolutions.set(node, { by: "art-landed-by-a-person", edge: "resolves" });
+  }
+  const claims = () => fake.state.requests.filter((r) => r.path.endsWith("/claim")).length;
+  return { fake, home, cfg, record, rp, id, claims, node };
+}
+
+test("an owed completion whose execution is terminal and whose item a person already completed is retired after ONE pass: one log line, no release debt, and no later claim", async () => {
+  const f = await terminalExecutionFixture("term-done", { item: "done-elsewhere" });
+  try {
+    const lines = [];
+    await spor.reconcileCompletions(f.cfg, { home: f.home, log: (l) => lines.push(l) });
+    const saved = dispatchRuns.readJson(f.rp.record);
+    assert.ok(saved.completion_consumed_at, `retired: ${lines.join("\n")}`);
+    assert.match(saved.completion_note, /completed elsewhere — debt retired: task-term-done already reads 'done' with no execution hold, resolved by art-landed-by-a-person/);
+    assert.equal(saved.completion_execution_end ?? null, null, "a terminal execution owes no release report");
+    assert.equal(saved.completion_written_at ?? null, null, "nothing written by us");
+    assert.equal(lines.filter((l) => /debt retired/.test(l)).length, 1, lines.join("\n"));
+    const claimsAfterFirst = f.claims();
+    const requestsAfterFirst = f.fake.state.requests.length;
+    for (let pass = 0; pass < 3; pass++) await spor.reconcileCompletions(f.cfg, { home: f.home, log: (l) => lines.push(l) });
+    assert.equal(f.claims(), claimsAfterFirst, "no later pass re-claims the terminal execution");
+    assert.equal(f.fake.state.requests.length, requestsAfterFirst, "the retired record is not even re-read");
+    assert.equal(lines.filter((l) => /left owed|could not be claimed/.test(l)).length <= 1, true, lines.join("\n"));
+  } finally {
+    spor.LIVE_EXECUTIONS.clear();
+    await f.fake.close();
+  }
+});
+
+test("an owed completion whose execution is terminal but whose item is still open under its hold is surfaced ONCE as needing a person, never re-claimed or re-logged every pass, and never written", async () => {
+  const f = await terminalExecutionFixture("term-open", { item: "still-held" });
+  try {
+    const lines = [];
+    for (let pass = 0; pass < 4; pass++) await spor.reconcileCompletions(f.cfg, { home: f.home, log: (l) => lines.push(l) });
+    assert.equal(lines.filter((l) => /is terminal .*needs a person/.test(l)).length, 1, lines.join("\n"));
+    assert.equal(lines.filter((l) => /could not be claimed/.test(l)).length, 1, `one claim refusal, on the first pass: ${lines.join("\n")}`);
+    assert.equal(lines.filter((l) => /completion reconciliation deferred/.test(l)).length, 1, `deferred once, not every pass: ${lines.join("\n")}`);
+    assert.equal(f.claims(), 2, "the person's release claim plus ONE refused reconciler claim");
+    const saved = dispatchRuns.readJson(f.rp.record);
+    assert.equal(saved.completion_written_at ?? null, null, "no resolving edge on the strength of local state");
+    assert.equal(saved.completion_consumed_at ?? null, null, "the debt is still owed — a person decides it");
+    assert.match(f.fake.state.nodes.get(f.node), new RegExp(`execution: ${f.id}`), "the hold is untouched");
+  } finally {
+    spor.LIVE_EXECUTIONS.clear();
+    await f.fake.close();
+  }
+});
+
 // Two `spor work` workers on one box share its run journal
 // (issue-spor-work-workers-ping-pong-execution-fence): the per-pass completion
 // reconciler re-claimed EVERY owed controller record, and the kernel admits a
