@@ -294,6 +294,14 @@ For each chosen item:
     real node, then render it with the docs site's fictional example
     identities (the tidefall scenario) — grounded in something real without
     leaking a real id (task-spor-docs-mirroring-acceptance-phrasing).
+  - **Acceptance that spans repos** — a done condition naming a surface another
+    repo owns (a server endpoint, a hosted card, a deploy) on an item stamped
+    to one repo. A single-repo factory cannot meet it: the review gate records
+    that part `out-of-repo` and the item lands without it, or — before that
+    category existed — spent every fix cycle and the rescue on it. Split it:
+    scope this item's acceptance to its own repo, file the remainder as an item
+    stamped to the owning repo, and wire the order with `blocks`. Don't stamp
+    it agent-ready until the split exists.
   - **Missing or unsatisfiable `requires`/profile** — no `requires:` risk-class
     list declared (GRAPH.md "The `requires:` risk-class register"), or the item
     names/needs a profile no machine here can currently satisfy

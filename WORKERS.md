@@ -2108,8 +2108,8 @@ verdict shape:
 ```json
 {"verdict": "pass" | "changes_requested",
  "prior": [{"id": "F1", "status": "resolved" | "open", "note": "...",
-            "category": "correctness|unmet-condition|unrequested-mechanism — optional, only to reclassify it"}],
- "findings": [{"severity": "blocking|major|minor", "category": "correctness|unmet-condition|unrequested-mechanism",
+            "category": "correctness|unmet-condition|unrequested-mechanism|out-of-repo — optional, only to reclassify it"}],
+ "findings": [{"severity": "blocking|major|minor", "category": "correctness|unmet-condition|unrequested-mechanism|out-of-repo",
                "file": "...", "summary": "...",
                "evidence": "the command/test run and what it showed", "introduced_by_fix": true | false}]}
 ```
@@ -2408,6 +2408,34 @@ for. Categories stay prose for the prompts and a tag for the record
 (`gates.categoryTag` renders any non-default category on the fact, the ledger
 and the prior lines); the only mechanical effect is the advisory fold above,
 and pass/fail is otherwise decided exactly as before.
+
+**A condition only another repo can meet is a re-scope signal, not a blocking
+finding** (task-spor-factory-review-gate-cross-repo-acceptance-is-rescope-not-
+blocking). The run that named it held one `unmet-condition` finding open
+through every fix cycle and the rescue: the item's acceptance — the hosted
+sign-off card shows the diff — could only be met in the sibling server repo,
+so the reviewer was right that it was unmet and no commit in the factory's repo
+could ever meet it. So a finding carries a fourth `category`:
+
+- `out-of-repo`: the condition or defect is real, but its remediation lies
+  WHOLLY outside the repo the item is stamped to (the review prompt names it
+  from the record's `item_repo`) — another repo, a deploy, a tenant setting.
+  The test mirrors the removal test: if ANY change in this repo could close it,
+  it is `unmet-condition` or `correctness`.
+
+It is released exactly as unrequested mechanism is — `gates.isReleased` is the
+one predicate both doors, the ledger fold and `upgradableEntry` read — so it is
+advisory however well demonstrated, never carried as a prior, never upgradable
+by id, and a carried `unmet-condition` a reviewer reclassifies `out-of-repo` on
+its `prior` entry leaves the ledger (and the `UNMET_CONDITION_CARRY`
+short-circuit) in the same fold. Only spellings that SAY another repo map to it
+(`cross-repo`, `other-repo`, …); `re-scope`/`scope` stay the done-condition
+dispute's. The pass note names the release ("can only be closed outside this
+item's repo — a re-scope signal"), the fact carries `[…, out-of-repo]` with the
+sibling named in the summary, and the fixer is handed these under their own
+heading with the instruction to leave them — neither fix nor argue them. The
+split itself is a person's call (or triage's, before dispatch): file the
+remainder in the owning repo and wire it with `blocks`.
 
 On `changes_requested` with cycles left, the runner dispatches an implementer
 **fix cycle** — the blocking findings by id, the advisory notes, what earlier
