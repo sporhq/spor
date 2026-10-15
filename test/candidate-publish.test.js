@@ -147,6 +147,158 @@ test("a replayed bundle publish is a no-op, and a DIFFERENT object under the id 
   assert.strictEqual(conflict.candidate.publish_attempts.at(-1).pool, null, "a conflict consumes no pool");
 });
 
+// issue-spor-candidate-id-collides-on-same-tree-different-commit: a redo
+// whose tip differs from an earlier attempt's published one only by EMPTY
+// commits mints the same id (same tree), so the store already holds the
+// earlier commit under it. That is this candidate, first published — adopted
+// as the pin, never a permanent publish-conflict.
+test("a redo whose tip adds only empty commits ADOPTS the earlier attempt's stored commit as the pin", async (t) => {
+  const repo = producerRepo(t);
+  const store = pathToFileURL(scratch(t, "cand-store")).href;
+  const first = await publisher.publishCandidate(mintFor(repo), { cwd: repo.dir, publish: "bundle", bundleStore: store });
+  assert.strictEqual(first.ok, true, first.reason);
+
+  repo.g("commit", "-q", "--allow-empty", "-m", "chore: empty");
+  repo.g("commit", "-q", "--allow-empty", "-m", "chore: empty again");
+  const tip = repo.g("rev-parse", "HEAD");
+  assert.strictEqual(repo.g("rev-parse", "HEAD^{tree}"), repo.tree);
+  const redo = mintFor(repo, { commit: tip });
+  assert.strictEqual(redo.candidate_id, first.candidate.candidate_id, "same tree, same id — the premise of the collision");
+
+  const r = await publisher.publishCandidate(redo, { cwd: repo.dir, publish: "bundle", bundleStore: store });
+  assert.strictEqual(r.ok, true, r.reason);
+  assert.strictEqual(r.candidate.commit, repo.commit, "first published wins: the stored commit is the pin");
+  assert.strictEqual(r.candidate.reference.commit, repo.commit, "the reference names the commit it actually holds");
+  assert.deepStrictEqual(r.candidate.commits_seen, [tip], "the redo's own tip is a relabel, as a same-run re-pin records it");
+  assert.strictEqual(r.candidate.tree, repo.tree);
+  assert.strictEqual(r.candidate.publish_attempts.at(-1).outcome, "adopted");
+  assert.strictEqual(candidate.candidateSubmitted(r.candidate), true);
+  const got = readerObtains(t, r.candidate.reference, { candidateId: redo.candidate_id, base: "main", from: repo.dir });
+  assert.strictEqual(got.commit, repo.commit);
+  assert.strictEqual(got.tree, repo.tree);
+});
+
+test("a stored same-tree commit that is NOT an ancestor of the pin (an amend) is still a publish-conflict", async (t) => {
+  const repo = producerRepo(t);
+  const store = pathToFileURL(scratch(t, "cand-store")).href;
+  const first = await publisher.publishCandidate(mintFor(repo), { cwd: repo.dir, publish: "bundle", bundleStore: store });
+  assert.strictEqual(first.ok, true, first.reason);
+  repo.g("commit", "-q", "--amend", "-m", "work, reworded");
+  const amended = repo.g("rev-parse", "HEAD");
+  assert.notStrictEqual(amended, repo.commit);
+  const r = await publisher.publishCandidate(mintFor(repo, { commit: amended }), { cwd: repo.dir, publish: "bundle", bundleStore: store });
+  assert.strictEqual(r.ok, false);
+  assert.strictEqual(r.classification, "publish-conflict");
+  assert.match(r.reason, /not an ancestor of the pinned commit/);
+});
+
+test("a branch door holding a same-tree ancestor under the id is adopted too, never forced", async (t) => {
+  const repo = producerRepo(t);
+  const remoteDir = scratch(t, "cand-remote");
+  execFileSync("git", ["init", "-q", "--bare", remoteDir], { env: gitEnv(), stdio: "ignore" });
+  repo.g("remote", "add", "origin", pathToFileURL(remoteDir).href);
+  const first = await publisher.publishCandidate(mintFor(repo), { cwd: repo.dir, publish: "branch", remote: "origin" });
+  assert.strictEqual(first.ok, true, first.reason);
+  repo.g("commit", "-q", "--allow-empty", "-m", "chore: empty");
+  const tip = repo.g("rev-parse", "HEAD");
+  const r = await publisher.publishCandidate(mintFor(repo, { commit: tip }), { cwd: repo.dir, publish: "branch", remote: "origin" });
+  assert.strictEqual(r.ok, true, r.reason);
+  assert.strictEqual(r.candidate.commit, repo.commit);
+  assert.strictEqual(r.candidate.reference.commit, repo.commit);
+  assert.deepStrictEqual(r.candidate.commits_seen, [tip]);
+  assert.strictEqual(
+    execFileSync("git", ["ls-remote", remoteDir, first.candidate.reference.ref], { env: gitEnv(), encoding: "utf8" }).trim().split(/\s/)[0],
+    repo.commit,
+    "the stored ref is never moved"
+  );
+});
+
+test("publish 'both' after an adopting bundle door pushes the ADOPTED commit, so both references agree", async (t) => {
+  const repo = producerRepo(t);
+  const store = pathToFileURL(scratch(t, "cand-store")).href;
+  const remoteDir = scratch(t, "cand-remote");
+  execFileSync("git", ["init", "-q", "--bare", remoteDir], { env: gitEnv(), stdio: "ignore" });
+  repo.g("remote", "add", "origin", pathToFileURL(remoteDir).href);
+  const first = await publisher.publishCandidate(mintFor(repo), { cwd: repo.dir, publish: "bundle", bundleStore: store });
+  assert.strictEqual(first.ok, true, first.reason);
+  repo.g("commit", "-q", "--allow-empty", "-m", "chore: empty");
+  const r = await publisher.publishCandidate(mintFor(repo, { commit: repo.g("rev-parse", "HEAD") }), { cwd: repo.dir, publish: "both", bundleStore: store, remote: "origin" });
+  assert.strictEqual(r.ok, true, r.reason);
+  assert.deepStrictEqual(r.candidate.references.map((x) => x.commit), [repo.commit, repo.commit]);
+});
+
+// The 'both' order puts the IMMUTABLE bundle door first, so a redo must read
+// what every door holds BEFORE either writes: otherwise it bundles the minted
+// tip, finds the earlier attempt's ancestor on the branch, and every retry
+// replays the same split (the review's F1).
+function bareRemote(t, repo) {
+  const remoteDir = scratch(t, "cand-remote");
+  execFileSync("git", ["init", "-q", "--bare", remoteDir], { env: gitEnv(), stdio: "ignore" });
+  repo.g("remote", "add", "origin", pathToFileURL(remoteDir).href);
+  return remoteDir;
+}
+const lsRemote = (dir, ref) => execFileSync("git", ["ls-remote", dir, ref], { env: gitEnv(), encoding: "utf8" }).trim().split(/\s/)[0];
+
+test("publish 'both' with an EMPTY bundle key and the branch holding the earlier ancestor adopts it before the bundle is written", async (t) => {
+  const repo = producerRepo(t);
+  const store = pathToFileURL(scratch(t, "cand-store")).href;
+  const remoteDir = bareRemote(t, repo);
+  const first = await publisher.publishCandidate(mintFor(repo), { cwd: repo.dir, publish: "branch", remote: "origin" });
+  assert.strictEqual(first.ok, true, first.reason);
+  repo.g("commit", "-q", "--allow-empty", "-m", "chore: empty");
+  const tip = repo.g("rev-parse", "HEAD");
+  const redo = mintFor(repo, { commit: tip });
+  const opts = { cwd: repo.dir, publish: "both", bundleStore: store, remote: "origin" };
+
+  const r = await publisher.publishCandidate(redo, opts);
+  assert.strictEqual(r.ok, true, r.reason);
+  assert.strictEqual(r.candidate.commit, repo.commit, "first published wins");
+  assert.deepStrictEqual(r.candidate.commits_seen, [tip]);
+  assert.deepStrictEqual(r.candidate.references.map((x) => x.commit), [repo.commit, repo.commit]);
+  assert.deepStrictEqual(r.candidate.publish_attempts.map((a) => a.outcome), ["published", "adopted"]);
+  assert.strictEqual(lsRemote(remoteDir, first.candidate.reference.ref), repo.commit, "the earlier ref is never moved");
+  const got = readerObtains(t, r.candidate.reference, { candidateId: redo.candidate_id, base: "main", from: repo.dir });
+  assert.strictEqual(got.commit, repo.commit);
+
+  // And a retry of the same redo converges to the same pin, not a conflict.
+  const again = await publisher.publishCandidate(redo, opts);
+  assert.strictEqual(again.ok, true, again.reason);
+  assert.strictEqual(again.candidate.commit, repo.commit);
+});
+
+test("publish 'both' over an already-split id (bundle at the redo tip, branch at the ancestor) fast-forwards the branch, never a permanent conflict", async (t) => {
+  const repo = producerRepo(t);
+  const store = pathToFileURL(scratch(t, "cand-store")).href;
+  const remoteDir = bareRemote(t, repo);
+  const first = await publisher.publishCandidate(mintFor(repo), { cwd: repo.dir, publish: "branch", remote: "origin" });
+  assert.strictEqual(first.ok, true, first.reason);
+  repo.g("commit", "-q", "--allow-empty", "-m", "chore: empty");
+  const tip = repo.g("rev-parse", "HEAD");
+  const redo = mintFor(repo, { commit: tip });
+  // The split an earlier pass left: the immutable bundle already holds the tip.
+  const bundled = await publisher.publishCandidate(redo, { cwd: repo.dir, publish: "bundle", bundleStore: store });
+  assert.strictEqual(bundled.ok, true, bundled.reason);
+  assert.strictEqual(bundled.candidate.reference.commit, tip);
+
+  const r = await publisher.publishCandidate(redo, { cwd: repo.dir, publish: "both", bundleStore: store, remote: "origin" });
+  assert.strictEqual(r.ok, true, r.reason);
+  assert.strictEqual(r.candidate.commit, tip, "the immutable bundle's commit is the pin");
+  assert.deepStrictEqual(r.candidate.references.map((x) => x.commit), [tip, tip]);
+  assert.deepStrictEqual(r.candidate.publish_attempts.map((a) => a.outcome), ["replayed", "advanced"]);
+  assert.strictEqual(lsRemote(remoteDir, first.candidate.reference.ref), tip, "fast-forwarded to the pin");
+  repo.g("merge-base", "--is-ancestor", repo.commit, tip);
+});
+
+test("adoptPublishedCommit moves the minted commit to commits_seen and never mutates its input", () => {
+  const c = { candidate_id: "cand-x", commit: "b".repeat(40), commits_seen: ["a".repeat(40)] };
+  const out = candidate.adoptPublishedCommit(c, "a".repeat(40));
+  assert.strictEqual(out.commit, "a".repeat(40));
+  assert.deepStrictEqual(out.commits_seen, ["b".repeat(40)]);
+  assert.strictEqual(c.commit, "b".repeat(40));
+  assert.strictEqual(candidate.adoptPublishedCommit(c, c.commit), c, "adopting the pin itself is a no-op");
+  assert.strictEqual(candidate.adoptPublishedCommit(c, "not-a-sha"), c);
+});
+
 // The idempotency claim the whole CAS rests on. `git bundle create` is NOT
 // byte-reproducible (threaded delta search alone repacks differently run to
 // run), so an id that already holds an object cannot be judged by comparing
