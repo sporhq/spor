@@ -114,6 +114,22 @@ test("a bundle publish is fetchable and verifies from the locator alone, after t
   assert.strictEqual(got.tree, repo.tree);
 });
 
+// issue-spor-scoped-duplicate-outcome-check-misses-supersedes-then-empty-bundle-
+// escalates: a candidate whose commit IS its merge base is an empty range, and
+// git's "Refusing to create empty bundle" reads like a publish fault. The
+// publisher says what it is, without asking git, and leaves no ref behind.
+test("an empty-range candidate (commit == merge base) is refused as an empty change, never handed to git bundle", async (t) => {
+  const repo = producerRepo(t);
+  const store = pathToFileURL(scratch(t, "cand-store")).href;
+  const before = repo.g("for-each-ref", "--format=%(refname)");
+  const cand = mintFor(repo, { commit: repo.base, tree: repo.g("rev-parse", `${repo.base}^{tree}`), changed_paths: [] });
+  const r = await publisher.publishCandidate(cand, { cwd: repo.dir, publish: "bundle", bundleStore: store });
+  assert.strictEqual(r.ok, false);
+  assert.match(r.reason, /no commit beyond its merge base .* an empty change has nothing to bundle/);
+  assert.doesNotMatch(r.reason, /Refusing to create empty bundle/);
+  assert.strictEqual(repo.g("for-each-ref", "--format=%(refname)"), before);
+});
+
 test("the producing checkout is left exactly as it was found — no candidate ref stays behind", async (t) => {
   const repo = producerRepo(t);
   const store = pathToFileURL(scratch(t, "cand-store")).href;

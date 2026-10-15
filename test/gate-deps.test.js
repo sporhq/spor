@@ -752,6 +752,26 @@ test("readFact reads typed edges and reports `same` only on an equivalent node; 
   assert.match((await deps.readFact({ id: "art-gate-x", markdown: md, origin: "other" })).reason, /different or unknown graph/);
 });
 
+// issue-spor-scoped-duplicate-outcome-check-misses-supersedes-then-empty-bundle-
+// escalates: the no-code `node` read asks for inbound edges and hands the
+// verifier EVERY superseder — the enrichment's winner (in whatever spelling the
+// host normalized it to) plus every inbound `supersedes` source.
+test("the no-code node read asks for inbound edges and unions the superseder winner with every inbound supersedes source", async (t) => {
+  const asked = [];
+  let node = null;
+  const { deps } = depsFor(t, {
+    nodeUnreadable: () => false,
+    resolveNode: async (_cfg, id, _out, opts) => { asked.push([id, opts]); return node; },
+  });
+  node = { id: "task-x", repo: "demo", edges: [], frontmatter: {}, superseded_by: "art-self", inbound_supersedes: ["art-self", "task-canonical"] };
+  const r = await deps.node({ id: "task-x" });
+  assert.strictEqual(r.ok, true);
+  assert.deepStrictEqual(r.node.superseded_by, ["art-self", "task-canonical"]);
+  assert.deepStrictEqual(asked[0], ["task-x", { inbound: true }]);
+  node = { id: "task-x", repo: "demo", edges: [], frontmatter: {}, superseded_by: null, inbound_supersedes: [] };
+  assert.deepStrictEqual((await deps.node({ id: "task-x" })).node.superseded_by, []);
+});
+
 test("readFact reports a throwing read as ok:false with the cause", async (t) => {
   const { deps } = depsFor(t, {
     attestationPublicationConfig: (cfg) => cfg,
