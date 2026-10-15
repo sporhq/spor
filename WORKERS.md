@@ -1370,8 +1370,13 @@ Four properties the publisher is built around:
   re-pin onto a new tree is a new candidate with its own object. A store that
   already holds the id is never overwritten — it is FETCHED and asked what it
   resolves to: our pinned commit and tree is this publish replayed (a crash
-  after a landed put, or a retry from the workspace), anything else is a
-  `publish-conflict`. Deliberately **not** a byte comparison: `git bundle
+  after a landed put, or a retry from the workspace); the pinned TREE at a
+  commit that is an ANCESTOR of the pinned one is an earlier attempt's publish
+  of this same candidate — a redo whose tip adds only empty commits — and is
+  ADOPTED (outcome `adopted`: the stored commit becomes the pin, the minted one
+  joins `commits_seen`, every later door publishes the adopted commit;
+  issue-spor-candidate-id-collides-on-same-tree-different-commit); anything
+  else is a `publish-conflict`. Deliberately **not** a byte comparison: `git bundle
   create` is not byte-reproducible (threaded delta search repacks differently
   run to run), so comparing bytes would call the designed retry corruption and
   poison the id permanently. A `file://` put is a hardlink of a FINISHED temp
