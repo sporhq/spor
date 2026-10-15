@@ -16443,6 +16443,18 @@ function executionCompletionDeps(reporter) {
   };
 }
 
+// The completion doors under an execution the store reports TERMINAL: the
+// fence can never be confirmed (so no resolving edge is written on local
+// state), and nothing is reported — the store already holds the execution's
+// end, and an `ended` here would only stamp a release debt the next pass
+// spends a round-trip discovering is settled.
+function terminalExecutionCompletionDeps(reporter) {
+  if (!reporter) return null;
+  return {
+    confirm: async () => ({ ok: false, confirmed: false, reason: `execution ${reporter.id} is terminal` }),
+  };
+}
+
 // Fill the candidate's `resolver` from the run's OWN report (the `CANDIDATE:`
 // fixed form, lib/shell/worker-contract.js) verified against the graph — the
 // read the candidate record could not make (task-spor-factory-candidate-
@@ -16528,10 +16540,16 @@ async function reconcileCompletions(cfg, { home = cfg.userConfigHome(), log = ()
     // execution over never writes the edge. Resumed only when a completion
     // is actually about to be worked — a running pipeline holds its own.
     let reporter = null;
+    let terminal = false;
     if (!running && completionKernel.isControllerRecord(r) && r.impl_claim.store) {
       reporter = executionReporter(cfg, r, { home, log });
       if (reporter && (await yieldsToLiveSibling(reporter, r, log))) continue;
-      if (reporter) {
+      // A TERMINAL execution never becomes claimable again (a re-gate opens
+      // a new one), so once the store has said so this process stops paying
+      // a claim round-trip for it every pass and says so once
+      // (issue-spor-work-owed-completion-retried-forever-on-terminal-execution).
+      terminal = !!reporter && TERMINAL_EXECUTIONS_NOTED.has(reporter.id);
+      if (reporter && !terminal) {
         const resumed = await reporter.resume();
         if (resumed.handed_off) {
           // Handed to another process of this worker: the completion is the
@@ -16539,16 +16557,25 @@ async function reconcileCompletions(cfg, { home = cfg.userConfigHome(), log = ()
           reporter.leave();
           continue;
         }
-        if (!resumed.ok) log(`work: ${r.node_id} — its execution ${reporter.id} is not held by this worker (${resumed.code}); the completion is left owed`);
+        if (!resumed.ok && resumed.code === "execution_terminal") {
+          terminal = true;
+          TERMINAL_EXECUTIONS_NOTED.add(reporter.id);
+          log(`work: ${r.node_id} — its execution ${reporter.id} is terminal (${resumed.message}); no completion can be written under it — retired if the item settled elsewhere, otherwise it needs a person ('spor work --regate ${r.run_id}' or settle ${r.node_id} by hand)`);
+        } else if (!resumed.ok) log(`work: ${r.node_id} — its execution ${reporter.id} is not held by this worker (${resumed.code}); the completion is left owed`);
       }
     }
-    const deps = makeCompletionDeps(cfg, { home, runId: r.run_id, execution: executionCompletionDeps(reporter) });
+    const deps = makeCompletionDeps(cfg, { home, runId: r.run_id, execution: terminal ? terminalExecutionCompletionDeps(reporter) : executionCompletionDeps(reporter) });
     try {
       const facts = Array.isArray(r.completion_facts) ? r.completion_facts : [];
       const res = running
         ? await completionShell.retractPremature({ record: r, deps, log })
         : await completionShell.reconcileCompletion({ record: r, deps, log, facts, landedFactPresent });
-      if (res && res.ok === false) log(`work: ${r.node_id} — completion reconciliation deferred (${res.reason}); re-examined next pass`);
+      // Under a terminal execution a deferral repeats every pass with the
+      // same answer until a person acts — surfaced once (above), not spammed.
+      if (res && res.ok === false && !(terminal && TERMINAL_DEFERRAL_NOTED.has(reporter.id))) {
+        if (terminal) TERMINAL_DEFERRAL_NOTED.add(reporter.id);
+        log(`work: ${r.node_id} — completion reconciliation deferred (${res.reason}); re-examined next pass${terminal ? " (not logged again while its execution stays terminal)" : ""}`);
+      }
       // A pipeline that settled WITHOUT reaching its boundary (refused,
       // blocked, superseded, scoped) owes no completion, and nothing later
       // changes that except a `--regate` — which re-opens the record (below).
@@ -16577,6 +16604,11 @@ async function reconcileCompletions(cfg, { home = cfg.userConfigHome(), log = ()
     }
   }
 }
+
+// Executions the store answered `execution_terminal` for in this process,
+// and those whose owed completion was already reported deferred under one.
+const TERMINAL_EXECUTIONS_NOTED = new Set();
+const TERMINAL_DEFERRAL_NOTED = new Set();
 
 // A sweep's check before it re-claims `reporter`'s execution: when a live
 // sibling process on this box holds it, the sweep leaves it (and whatever it

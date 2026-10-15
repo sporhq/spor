@@ -69,6 +69,9 @@ async function startFakeExecutionServer({ tenant = "acme", nodes = {}, workers =
     unservedEnveloped: false,
     unavailable: false,
     engines: new Map(),
+    // node id -> the `resolution` the node read serves ({by, edge}); a test
+    // sets it to model an item resolved by another node. Absent: null.
+    resolutions: new Map(),
     // A minimal model of the server's program runs (spor-server
     // server/program-runs.ts): run_id -> {run_id, state, admitted: [node id],
     // owner: {worker, machine, instance, fence, lease_expires_at} | null,
@@ -202,7 +205,7 @@ async function startFakeExecutionServer({ tenant = "acme", nodes = {}, workers =
           const id = decodeURIComponent(n[1]);
           if (!state.nodes.has(id)) return reply(res, 404, { error: { code: "not_found", message: `no such node: ${id}` } });
           const raw = state.nodes.get(id);
-          return reply(res, 200, { id, raw, revision: gitBlobSha(raw), resolution: null });
+          return reply(res, 200, { id, raw, revision: gitBlobSha(raw), resolution: state.resolutions.get(id) || null });
         }
         if (req.method === "POST" && p === "/v1/nodes") {
           const results = [];
