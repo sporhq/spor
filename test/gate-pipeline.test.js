@@ -7298,6 +7298,47 @@ test("supersession is the other movement for a FINDING outcome — but never a s
   assert.match(seen.reason, /superseded by task-canonical/);
 });
 
+// issue-spor-scoped-duplicate-outcome-check-misses-supersedes-then-empty-bundle-
+// escalates: the server's `superseded_by` enrichment is an OBJECT
+// (`{by, title, date, note}`, API.md §3), and a third party's supersession in
+// that spelling must count exactly as the bare-id spelling does.
+test("a 'duplicate' outcome honours the server's `{by: …}` superseded_by spelling", async () => {
+  const factory = factoryOf(NO_CODE_FACTORY);
+  const same = { id: "task-demo", type: "task", status: "open", repo: "demo", edges: [] };
+  const dup = { ...SCOPING_NODE, outcome: "duplicate", edges: [{ type: "relates-to", to: "task-demo" }, { type: "derived-from", to: "task-canonical" }] };
+  const report = "SCOPED: duplicate art-scoping-x — the same work as task-canonical";
+  const canonical = { id: "task-canonical", type: "task", status: "done", edges: [{ type: "supersedes", to: "task-demo" }] };
+  const spelled = { by: "task-canonical", title: "Canonical", date: "2026-10-15", note: "superseded by task-canonical" };
+  for (const superseded_by of [spelled, [spelled], ["art-scoping-x", { id: "task-canonical" }]]) {
+    const w = withNoCode(fakes({ changed: [] }), { report, nodes: { "art-scoping-x": dup, "task-demo": { ...same, superseded_by }, "task-canonical": canonical } });
+    const res = await gateRunner.runGatePipeline({ item: ITEM, factory, deps: w.deps });
+    assert.strictEqual(res.state, "scoped", JSON.stringify(superseded_by));
+    assert.match(res.reason, /superseded by task-canonical/);
+    assert.strictEqual(w.seen.escalations.length, 0);
+  }
+  assert.deepStrictEqual(gates.supersederIds([spelled, "task-b", { id: "task-b" }, null, ""]), ["task-canonical", "task-b"]);
+});
+
+// ...and when the claim does NOT check out on an empty diff under a factory
+// that submits candidates, the escalation names the empty diff and the failed
+// verification — once — never the publish failure an empty range produces.
+test("an empty diff with a refused no-code claim escalates once naming the verification, not 'no candidate could be submitted'", async () => {
+  const factory = factoryOf({ ...NO_CODE_FACTORY, implementation: {} });
+  const same = { id: "task-demo", type: "task", status: "open", repo: "demo", edges: [] };
+  const dup = { ...SCOPING_NODE, outcome: "duplicate", edges: [{ type: "relates-to", to: "task-demo" }, { type: "derived-from", to: "task-canonical" }] };
+  const w = withNoCode(fakes({ changed: [] }), { report: "SCOPED: duplicate art-scoping-x — dup", nodes: { "art-scoping-x": dup, "task-demo": same, "task-canonical": { id: "task-canonical", edges: [] } } });
+  w.deps.pinCandidate = async () => ({ ok: true, change: "created", candidate: { candidate_id: "cand-a" }, publish_pending: { reason: "git bundle create failed: fatal: Refusing to create empty bundle." } });
+  const log = [];
+  const res = await gateRunner.runGatePipeline({ item: ITEM, factory, deps: w.deps, log: (l) => log.push(l) });
+  assert.strictEqual(res.state, "failed");
+  assert.strictEqual(w.seen.escalations.length, 1);
+  assert.doesNotMatch(res.reason, /no candidate could be submitted|empty bundle/);
+  assert.match(res.reason, /no committed change against main, so there is no candidate to submit/);
+  assert.match(res.reason, /declared a no-code outcome, but it does not check out: task-demo is unchanged/);
+  assert.ok(!log.some((l) => /no candidate could be submitted/.test(l)), log.join("\n"));
+  assert.deepStrictEqual(w.seen.suites, [], "no gate ran");
+});
+
 test("a premise-stale outcome must name a node that EXISTS — a dangling edge demonstrates nothing", async () => {
   const factory = factoryOf(NO_CODE_FACTORY);
   const resolver = {
