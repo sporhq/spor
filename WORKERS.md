@@ -1310,7 +1310,30 @@ anything is sent it is proven the way the server will read it — `git bundle
 verify` in an EMPTY repository, then both refs fetched and checked against the
 pinned commit, tree and base — and measured against the cap
 (`BUNDLE_ASSET_MAX_BYTES`, the server's own asset limit): an object over it is
-never sent. The upload is an ADDITION to the reference, never a condition of
+never sent.
+
+A full-history bundle over the cap is cut again as the **anchored** bundle
+(issue-spor-candidate-bundle-over-asset-cap-for-large-repos: a spor-server
+candidate is ~38.5 MB of history, and one snapshot of its tree alone ~33 MB,
+whatever the change; anchored, the same candidate is ~82 KB). Still no
+prerequisites, but it carries only what the sign-off diff reads: its history
+stops at the declared base — the base and every other boundary commit of
+`base..commit` are declared shallow and ride under
+`refs/spor/candidate-shallow/<candidate_id>/<n>` — and it carries blobs only for
+the paths `base..commit` changes (renames off, so both names of a rename), as a
+`sparse:oid` partial-clone filter named in the bundle's own `@filter=` header.
+It is built in a scratch repository that borrows the producing checkout's
+objects, which gains no ref, object or shallow state. A reader with no checkout
+lists the bundle's refs, writes the `candidate-shallow` shas to its `shallow`
+file, configures itself as a partial clone whose promisor it can never reach
+(only the `file` transport allowed, so a missing blob is an error, never a lazy
+fetch), and fetches with `transfer.fsckObjects`; the client proves exactly that
+before sending, down to computing `git diff base commit`. Every object is still
+content-addressed, so the commit, tree and base ancestry read as before; what
+the anchored bundle cannot answer is a range from an anchor BELOW the declared
+base. A repo whose full history fits still uploads the full-history bundle.
+
+The upload is an ADDITION to the reference, never a condition of
 it: the `file://` (or `https://`) bundle stays the `reference` byte-for-byte as
 before, and any upload failure — over the cap, a server that takes no bundle
 assets, an outage — leaves the publish standing. The candidate records exactly
@@ -1318,8 +1341,8 @@ one of:
 
 | field | shape | meaning |
 |---|---|---|
-| `asset` | `{id, uri, digest, bytes, media_type, base, uploaded_at}` | the uploaded self-contained bundle. `digest` is `sha256:` over the uploaded bytes (its own, not the reference's), `uri` the digest-pinned `spor-asset:<id>@sha256:<hex>`, `media_type` always `application/x-git-bundle`, `base` the declared base the bundle carries — what the server records as the run's first-candidate anchor when the factory sets none. An answer whose digest is not the bundle's is never recorded here |
-| `asset_error` | `{reason, code?, digest?, bytes?, max_bytes?, base, attempts, at}` | the upload was attempted and failed; `code` is `too_large` (measured here: `bytes` and `max_bytes` say by how much, and nothing was sent; or the server's own limit), `not_self_contained` (the bundle did not verify in an empty repository), or the asset error code that came back (`unsupported_media`, `verification_failed`, `offline`, …). No `asset` is written; a card reads it as `requires_full_diff` with this reason |
+| `asset` | `{id, uri, digest, bytes, media_type, base, history?, uploaded_at}` | the uploaded self-contained bundle; `history: "anchored"` when it is the anchored bundle (absent for full history). `digest` is `sha256:` over the uploaded bytes (its own, not the reference's), `uri` the digest-pinned `spor-asset:<id>@sha256:<hex>`, `media_type` always `application/x-git-bundle`, `base` the declared base the bundle carries — what the server records as the run's first-candidate anchor when the factory sets none. An answer whose digest is not the bundle's is never recorded here |
+| `asset_error` | `{reason, code?, digest?, bytes?, full_bytes?, max_bytes?, base, attempts, at}` | the upload was attempted and failed; `code` is `too_large` (measured here: even the anchored bundle is over the cap — `bytes` is its size, `full_bytes` the full-history size, `max_bytes` the cap, and nothing was sent; or the server's own limit), `not_self_contained` (the bundle did not verify in an empty repository), or the asset error code that came back (`unsupported_media`, `verification_failed`, `offline`, …). No `asset` is written; a card reads it as `requires_full_diff` with this reason |
 
 Neither field exists in local mode, or when the publish itself failed. A
 re-publish replaces both (a stale `asset_error` never sits beside a later
