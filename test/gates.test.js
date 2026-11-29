@@ -1516,7 +1516,7 @@ test("an unanswered prior finding keeps its rows, is not folded as answered, and
 // fixes at this". Pass/fail is unchanged: an unmet condition blocks on exactly
 // the same demonstrated-only terms as anything else.
 test("a finding's category is read, defaults to correctness, and rides the ledger; only a stated one reclassifies", () => {
-  assert.deepStrictEqual([...gates.FINDING_CATEGORIES], ["correctness", "unmet-condition", "unrequested-mechanism"]);
+  assert.deepStrictEqual([...gates.FINDING_CATEGORIES], ["correctness", "unmet-condition", "unrequested-mechanism", "out-of-repo"]);
   assert.strictEqual(gates.UNMET_CONDITION, "unmet-condition");
   assert.strictEqual(gates.UNMET_CONDITION_CARRY, 2);
   // The spellings a reviewer reaches for, on each side. Both sets match
@@ -1614,6 +1614,66 @@ test("an unrequested-mechanism finding is recorded advisory and never blocks, at
   );
   assert.strictEqual(only.passed, true);
   assert.strictEqual(only.ok, true);
+});
+
+// --- out-of-repo (task-spor-factory-review-gate-cross-repo-acceptance-is-
+// rescope-not-blocking) -------------------------------------------------------
+// A condition whose only remediation lies in ANOTHER repo is a re-scope
+// signal: the run that named this held F1 ("the hosted card shows the diff",
+// fixable only in spor-server) open through three cycles and a rescue.
+test("an out-of-repo finding is released advisory at both doors and never spends a fix cycle", () => {
+  assert.strictEqual(gates.OUT_OF_REPO, "out-of-repo");
+  for (const w of ["out-of-repo", "out_of_repo", "cross-repo", "Other Repo", "sibling-repo"]) assert.strictEqual(gates.findingCategory(w), "out-of-repo", w);
+  // `re-scope` stays the done-condition dispute: only "another repo" lands here.
+  assert.strictEqual(gates.findingCategory("re-scope"), "unmet-condition");
+  assert.strictEqual(gates.categoryTag({ category: "cross-repo" }), ", out-of-repo");
+  assert.strictEqual(gates.isReleased({ category: "out-of-repo" }), true);
+  assert.strictEqual(gates.isReleased({ category: "unrequested-mechanism" }), true);
+  assert.strictEqual(gates.isReleased({ category: "unmet-condition" }), false);
+
+  // Door 1 — a fresh, demonstrated finding: advisory, and a verdict carrying
+  // only it passes with a note naming the re-scope.
+  const v = gates.parseReviewVerdict(
+    '```json\n{"verdict":"changes_requested","findings":[{"severity":"blocking","category":"out-of-repo","file":"server/candidate-bundle.js","summary":"spor-server bundleRange cannot read an anchored bundle, so the hosted card shows no diff","evidence":"git fetch from the bundle in an empty repo fails"}]}\n```',
+    { prior: [], cycle: 0 }
+  );
+  assert.strictEqual(v.passed, true);
+  assert.deepStrictEqual(v.findings.map((f) => [f.category, f.blocking]), [["out-of-repo", false]]);
+  assert.match(v.findings[0].note, /outside this item's repo \(out-of-repo\)/);
+  assert.match(v.note, /1 finding can only be closed outside this item's repo \(out-of-repo — a re-scope signal/);
+  assert.doesNotMatch(v.note, /unrequested-mechanism/, "the note names the reason that applied");
+  const led = gates.applyReviewToLedger([], v, 0);
+  assert.deepStrictEqual(led.map((e) => [e.id, e.status]), [["F1", "advisory"]]);
+  assert.deepStrictEqual(gates.openPriorFindings(led), [], "never carried as a prior");
+  assert.deepStrictEqual(gates.raisedUndemonstrated(led), [], "never offered for upgrade");
+
+  // Door 2 — a carried UNMET CONDITION reclassified out-of-repo on its prior
+  // entry: the escape valve for the loop that named this.
+  const led0 = gates.applyReviewToLedger(
+    [],
+    gates.parseReviewVerdict(
+      '```json\n{"verdict":"changes_requested","findings":[{"severity":"blocking","category":"unmet-condition","file":"lib/shell/candidate-publish.js","summary":"the hosted sign-off card does not show the diff","evidence":"read server/candidate-bundle.js"}]}\n```',
+      { prior: [], cycle: 0 }
+    ),
+    0
+  );
+  const v1 = gates.parseReviewVerdict(
+    '```json\n{"verdict":"changes_requested","prior":[{"id":"F1","status":"open","note":"only spor-server can read it","category":"out-of-repo"}],"findings":[]}\n```',
+    { prior: gates.openPriorFindings(led0), cycle: 1 }
+  );
+  assert.strictEqual(v1.passed, true);
+  assert.deepStrictEqual(gates.unmetConditionFindings(v1.findings, 2), [], "no longer a scope dispute the runner short-circuits on");
+  const led1 = gates.applyReviewToLedger(led0, v1, 1);
+  assert.deepStrictEqual(led1.map((e) => [e.id, e.status, e.blocking, e.category]), [["F1", "advisory", false, "out-of-repo"]]);
+  assert.match(led1[0].note, /reclassified out-of-repo at cycle 1 — .*re-scope signal/);
+  assert.deepStrictEqual(gates.rollbackCycle(led1, 1).map((e) => [e.status, e.category]), [["open", "unmet-condition"]]);
+  // Mixed release note: both reasons named.
+  const both = gates.parseReviewVerdict(
+    '```json\n{"verdict":"changes_requested","findings":[{"severity":"blocking","category":"out-of-repo","file":"a","summary":"x","evidence":"y"},{"severity":"blocking","category":"unrequested-mechanism","file":"b","summary":"z","evidence":"w"}]}\n```',
+    { prior: [], cycle: 0 }
+  );
+  assert.strictEqual(both.passed, true);
+  assert.match(both.note, /1 finding targets mechanism .*; 1 finding can only be closed outside/);
 });
 
 test("a carried finding RECLASSIFIED as unrequested mechanism stops blocking and goes advisory on the ledger", () => {

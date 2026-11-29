@@ -5441,14 +5441,21 @@ test("the review dispatch is read-only and carries the work item, the diff, the 
   assert.match(p1, /would deleting the mechanism this finding attacks also\nsatisfy the finding/);
   assert.match(p1, /Unrequested mechanism is answered by DELETION, so it is recorded advisory and never fails this gate/);
   assert.match(p1, /- `unrequested-mechanism`: the defect is real but it is in mechanism the item's acceptance does not require,/);
-  assert.match(p1, /"category": "correctness\|unmet-condition\|unrequested-mechanism"/);
+  assert.match(p1, /"category": "correctness\|unmet-condition\|unrequested-mechanism\|out-of-repo"/);
+  // task-spor-factory-review-gate-cross-repo-acceptance-is-rescope-not-
+  // blocking: a condition only another repo can meet is a re-scope signal,
+  // released advisory, never held open as an unmet condition.
+  assert.match(p1, /- `out-of-repo`: the condition or defect is real, but its remediation lies WHOLLY outside the item's repo —/);
+  assert.match(p1, /if ANY\n  change in this repo could close it, it is `unmet-condition` or `correctness`, not this\./);
+  assert.match(p1, /Out-of-repo is a RE-SCOPE signal, not a fix-cycle target/);
+  assert.match(p1, /Do not hold an acceptance line open as `unmet-condition` when its only\nremediation is in another repo/);
   assert.match(p1, /once one has been carried 2 fix cycles the runner stops dispatching fixes at it/);
   assert.match(p1, /accepting a re-scope is not a reviewer's call/);
   assert.doesNotMatch(p1, /recorded as an UNMET DONE CONDITION/, "nothing on this ledger is one yet");
   // F2 on the fourth cut of this gate: the prose tells the reviewer to
   // reclassify with `category` on a `prior` entry, so the REQUIRED shape shows
   // the field — labelled optional, since omitting it keeps the recorded one.
-  assert.match(p1, /"prior": \[\{"id": "F1"[^\n]*"category": "correctness\|unmet-condition\|unrequested-mechanism — OPTIONAL, only to RECLASSIFY it; omit to keep the one it has"\}\]/);
+  assert.match(p1, /"prior": \[\{"id": "F1"[^\n]*"category": "correctness\|unmet-condition\|unrequested-mechanism\|out-of-repo — OPTIONAL, only to RECLASSIFY it; omit to keep the one it has"\}\]/);
   assert.match(p1, /omit it and the finding keeps the category it has/);
   // issue-spor-review-prompt-induces-finding-id-collisions: a prior finding's
   // id is on the prompt, so the section renders — but with no raised findings
@@ -5490,6 +5497,7 @@ test("the review dispatch is read-only and carries the work item, the diff, the 
   assert.match(p2, /F6 is recorded as an UNMET DONE CONDITION — a scope dispute, not a defect\./);
   assert.match(p2, /ENDS this gate's fix cycles: no further implementer is\ndispatched at it and the refusal goes to the rescue lane or to a person/);
   assert.match(p2, /Confirm it open anyway if the condition is still unmet/);
+  assert.match(p2, /If the condition can only be met OUTSIDE this repo, it is not a dispute a\nfix cycle or a rescue here can settle: reclassify it `out-of-repo` on its `prior` entry instead\./);
   assert.match(p2, /F7 \[blocking, unmet-condition, undemonstrated at cycle 1\] q\.md — the deliverable was not attempted/);
   assert.match(p2, /F8 \[blocking, undemonstrated at cycle 1\] w\.js — loses the last write/);
   // issue-spor-review-prompt-induces-finding-id-collisions: with raised
@@ -5606,6 +5614,25 @@ test("the review dispatch is read-only and carries the work item, the diff, the 
   assert.match(fixLaunch.prompt, /does not block the gate; they are here because deleting is cheap and the right answer\./);
   // …and it appears ONLY there: "fix if cheap" is the opposite instruction.
   assert.doesNotMatch(fixLaunch.prompt, /Advisory \(recorded, not enforced/);
+  assert.doesNotMatch(fixLaunch.prompt, /Out of this repo/, "nothing here is placed outside the repo");
+
+  // An OUT-OF-REPO finding (task-spor-factory-review-gate-cross-repo-
+  // acceptance-is-rescope-not-blocking) rides the fixer's prompt under its own
+  // heading — leave it, neither fix nor argue it — and never under "fix if cheap".
+  fixLaunch = null;
+  await fixDeps.fix({
+    gate, cycle: 2, detail: "the review requested changes — 1 blocking finding(s)",
+    findings: [
+      { id: "F2", severity: "blocking", file: "lib/x.js", summary: "drops the last row", blocking: true, evidence: "npm test" },
+      { id: "F4", severity: "blocking", category: "out-of-repo", file: "server/candidate-bundle.js", summary: "the hosted card needs spor-server to read the bundle", blocking: false, note: "recorded as advisory" },
+    ],
+    ledger: [],
+  });
+  assert.ok(fixLaunch, "the fix cycle was dispatched");
+  assert.match(fixLaunch.prompt, /Out of this repo — leave it for a re-scope:\nF4 \[blocking, advisory, out-of-repo\] server\/candidate-bundle\.js — the hosted card needs spor-server/);
+  assert.match(fixLaunch.prompt, /Do not attempt it, and do not argue it in code or docs/);
+  assert.doesNotMatch(fixLaunch.prompt, /Advisory \(recorded, not enforced/);
+  assert.doesNotMatch(fixLaunch.prompt, /Unrequested mechanism — DELETE it/);
 });
 
 // A legacy native-background reviewer record keeps no report_path, and its
@@ -7269,6 +7296,47 @@ test("supersession is the other movement for a FINDING outcome — but never a s
   const seen = await gateRunner.runGatePipeline({ item: ITEM, factory, deps: both.deps });
   assert.strictEqual(seen.state, "scoped");
   assert.match(seen.reason, /superseded by task-canonical/);
+});
+
+// issue-spor-scoped-duplicate-outcome-check-misses-supersedes-then-empty-bundle-
+// escalates: the server's `superseded_by` enrichment is an OBJECT
+// (`{by, title, date, note}`, API.md §3), and a third party's supersession in
+// that spelling must count exactly as the bare-id spelling does.
+test("a 'duplicate' outcome honours the server's `{by: …}` superseded_by spelling", async () => {
+  const factory = factoryOf(NO_CODE_FACTORY);
+  const same = { id: "task-demo", type: "task", status: "open", repo: "demo", edges: [] };
+  const dup = { ...SCOPING_NODE, outcome: "duplicate", edges: [{ type: "relates-to", to: "task-demo" }, { type: "derived-from", to: "task-canonical" }] };
+  const report = "SCOPED: duplicate art-scoping-x — the same work as task-canonical";
+  const canonical = { id: "task-canonical", type: "task", status: "done", edges: [{ type: "supersedes", to: "task-demo" }] };
+  const spelled = { by: "task-canonical", title: "Canonical", date: "2026-10-15", note: "superseded by task-canonical" };
+  for (const superseded_by of [spelled, [spelled], ["art-scoping-x", { id: "task-canonical" }]]) {
+    const w = withNoCode(fakes({ changed: [] }), { report, nodes: { "art-scoping-x": dup, "task-demo": { ...same, superseded_by }, "task-canonical": canonical } });
+    const res = await gateRunner.runGatePipeline({ item: ITEM, factory, deps: w.deps });
+    assert.strictEqual(res.state, "scoped", JSON.stringify(superseded_by));
+    assert.match(res.reason, /superseded by task-canonical/);
+    assert.strictEqual(w.seen.escalations.length, 0);
+  }
+  assert.deepStrictEqual(gates.supersederIds([spelled, "task-b", { id: "task-b" }, null, ""]), ["task-canonical", "task-b"]);
+});
+
+// ...and when the claim does NOT check out on an empty diff under a factory
+// that submits candidates, the escalation names the empty diff and the failed
+// verification — once — never the publish failure an empty range produces.
+test("an empty diff with a refused no-code claim escalates once naming the verification, not 'no candidate could be submitted'", async () => {
+  const factory = factoryOf({ ...NO_CODE_FACTORY, implementation: {} });
+  const same = { id: "task-demo", type: "task", status: "open", repo: "demo", edges: [] };
+  const dup = { ...SCOPING_NODE, outcome: "duplicate", edges: [{ type: "relates-to", to: "task-demo" }, { type: "derived-from", to: "task-canonical" }] };
+  const w = withNoCode(fakes({ changed: [] }), { report: "SCOPED: duplicate art-scoping-x — dup", nodes: { "art-scoping-x": dup, "task-demo": same, "task-canonical": { id: "task-canonical", edges: [] } } });
+  w.deps.pinCandidate = async () => ({ ok: true, change: "created", candidate: { candidate_id: "cand-a" }, publish_pending: { reason: "git bundle create failed: fatal: Refusing to create empty bundle." } });
+  const log = [];
+  const res = await gateRunner.runGatePipeline({ item: ITEM, factory, deps: w.deps, log: (l) => log.push(l) });
+  assert.strictEqual(res.state, "failed");
+  assert.strictEqual(w.seen.escalations.length, 1);
+  assert.doesNotMatch(res.reason, /no candidate could be submitted|empty bundle/);
+  assert.match(res.reason, /no committed change against main, so there is no candidate to submit/);
+  assert.match(res.reason, /declared a no-code outcome, but it does not check out: task-demo is unchanged/);
+  assert.ok(!log.some((l) => /no candidate could be submitted/.test(l)), log.join("\n"));
+  assert.deepStrictEqual(w.seen.suites, [], "no gate ran");
 });
 
 test("a premise-stale outcome must name a node that EXISTS — a dangling edge demonstrates nothing", async () => {

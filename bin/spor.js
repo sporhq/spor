@@ -9490,7 +9490,12 @@ function nodeUnreadable(node) {
 // art-verify-run-resolution-jsonerror-fix already closed elsewhere). Local mode
 // has no such body to fail to parse — a read either succeeds or ENOENTs — so it
 // never returns the marker.
-async function resolveNode(cfg, id, out = null) {
+// `opts.inbound` asks the server for the node's inbound edges too (`?inbound=1`,
+// API.md §3) and hands back every inbound `supersedes` source as
+// `inbound_supersedes` — the enrichment's `superseded_by` names ONE winner, and
+// a caller asking "is there a superseder other than X" needs them all. Remote
+// only: local mode leaves it null and the caller reads its loaded graph.
+async function resolveNode(cfg, id, out = null, opts = {}) {
   if (out) out.unreadable = false;
   // Guard the node id itself, at the source, before either branch below
   // builds a filesystem path or a URL from it (issue-spor-resolvenode-guard-
@@ -9540,8 +9545,9 @@ async function resolveNode(cfg, id, out = null) {
   // one of the three ways an item can read RETIRED (WORKERS.md §10.11), so a
   // node superseded by an edge without a status flip still counts.
   let supersededBy = null;
+  let inboundSupersedes = null;
   if (cfg.mode() === "remote") {
-    const r = await remote.get(cfg, `/v1/nodes/${encodeURIComponent(id)}`, { timeoutMs: 6000 });
+    const r = await remote.get(cfg, `/v1/nodes/${encodeURIComponent(id)}${opts && opts.inbound ? "?inbound=1" : ""}`, { timeoutMs: 6000 });
     if (!r.ok) {
       if (out) out.unreadable = r.status !== 404;
       return null;
@@ -9563,6 +9569,9 @@ async function resolveNode(cfg, id, out = null) {
     inert = typeof r.json.inert === "boolean" ? r.json.inert : null;
     openFindings = Array.isArray(r.json.open_findings) ? r.json.open_findings : null;
     supersededBy = r.json.superseded_by || r.json.supersededBy || null;
+    if (opts && opts.inbound && Array.isArray(r.json.inbound_edges)) {
+      inboundSupersedes = [...new Set(r.json.inbound_edges.filter((e) => e && String(e.type).toLowerCase() === "supersedes" && e.from).map((e) => String(e.from)))];
+    }
     revision = (r.json && typeof r.json.revision === "string" && r.json.revision) || null;
   } else {
     try {
@@ -9601,7 +9610,12 @@ async function resolveNode(cfg, id, out = null) {
     // every existing caller reads the named fields above.
     frontmatter: parsed,
     edges: Array.isArray(parsed.edges) ? parsed.edges : [],
-    superseded_by: supersededBy && typeof supersededBy === "object" ? supersededBy.id || null : supersededBy || null,
+    // The server's enrichment is an OBJECT, `{by, title, date, note}` (API.md
+    // §3) — reading `.id` off it alone collapsed every real supersession to null
+    // (issue-spor-scoped-duplicate-outcome-check-misses-supersedes-then-empty-
+    // bundle-escalates). `.id` stays read for any other spelling.
+    superseded_by: supersededBy && typeof supersededBy === "object" ? supersededBy.by || supersededBy.id || null : supersededBy || null,
+    inbound_supersedes: inboundSupersedes,
     resolution,
     held,
     inert,
@@ -16443,6 +16457,18 @@ function executionCompletionDeps(reporter) {
   };
 }
 
+// The completion doors under an execution the store reports TERMINAL: the
+// fence can never be confirmed (so no resolving edge is written on local
+// state), and nothing is reported — the store already holds the execution's
+// end, and an `ended` here would only stamp a release debt the next pass
+// spends a round-trip discovering is settled.
+function terminalExecutionCompletionDeps(reporter) {
+  if (!reporter) return null;
+  return {
+    confirm: async () => ({ ok: false, confirmed: false, reason: `execution ${reporter.id} is terminal` }),
+  };
+}
+
 // Fill the candidate's `resolver` from the run's OWN report (the `CANDIDATE:`
 // fixed form, lib/shell/worker-contract.js) verified against the graph — the
 // read the candidate record could not make (task-spor-factory-candidate-
@@ -16528,10 +16554,16 @@ async function reconcileCompletions(cfg, { home = cfg.userConfigHome(), log = ()
     // execution over never writes the edge. Resumed only when a completion
     // is actually about to be worked — a running pipeline holds its own.
     let reporter = null;
+    let terminal = false;
     if (!running && completionKernel.isControllerRecord(r) && r.impl_claim.store) {
       reporter = executionReporter(cfg, r, { home, log });
       if (reporter && (await yieldsToLiveSibling(reporter, r, log))) continue;
-      if (reporter) {
+      // A TERMINAL execution never becomes claimable again (a re-gate opens
+      // a new one), so once the store has said so this process stops paying
+      // a claim round-trip for it every pass and says so once
+      // (issue-spor-work-owed-completion-retried-forever-on-terminal-execution).
+      terminal = !!reporter && TERMINAL_EXECUTIONS_NOTED.has(reporter.id);
+      if (reporter && !terminal) {
         const resumed = await reporter.resume();
         if (resumed.handed_off) {
           // Handed to another process of this worker: the completion is the
@@ -16539,16 +16571,25 @@ async function reconcileCompletions(cfg, { home = cfg.userConfigHome(), log = ()
           reporter.leave();
           continue;
         }
-        if (!resumed.ok) log(`work: ${r.node_id} — its execution ${reporter.id} is not held by this worker (${resumed.code}); the completion is left owed`);
+        if (!resumed.ok && resumed.code === "execution_terminal") {
+          terminal = true;
+          TERMINAL_EXECUTIONS_NOTED.add(reporter.id);
+          log(`work: ${r.node_id} — its execution ${reporter.id} is terminal (${resumed.message}); no completion can be written under it — retired if the item settled elsewhere, otherwise it needs a person ('spor work --regate ${r.run_id}' or settle ${r.node_id} by hand)`);
+        } else if (!resumed.ok) log(`work: ${r.node_id} — its execution ${reporter.id} is not held by this worker (${resumed.code}); the completion is left owed`);
       }
     }
-    const deps = makeCompletionDeps(cfg, { home, runId: r.run_id, execution: executionCompletionDeps(reporter) });
+    const deps = makeCompletionDeps(cfg, { home, runId: r.run_id, execution: terminal ? terminalExecutionCompletionDeps(reporter) : executionCompletionDeps(reporter) });
     try {
       const facts = Array.isArray(r.completion_facts) ? r.completion_facts : [];
       const res = running
         ? await completionShell.retractPremature({ record: r, deps, log })
         : await completionShell.reconcileCompletion({ record: r, deps, log, facts, landedFactPresent });
-      if (res && res.ok === false) log(`work: ${r.node_id} — completion reconciliation deferred (${res.reason}); re-examined next pass`);
+      // Under a terminal execution a deferral repeats every pass with the
+      // same answer until a person acts — surfaced once (above), not spammed.
+      if (res && res.ok === false && !(terminal && TERMINAL_DEFERRAL_NOTED.has(reporter.id))) {
+        if (terminal) TERMINAL_DEFERRAL_NOTED.add(reporter.id);
+        log(`work: ${r.node_id} — completion reconciliation deferred (${res.reason}); re-examined next pass${terminal ? " (not logged again while its execution stays terminal)" : ""}`);
+      }
       // A pipeline that settled WITHOUT reaching its boundary (refused,
       // blocked, superseded, scoped) owes no completion, and nothing later
       // changes that except a `--regate` — which re-opens the record (below).
@@ -16577,6 +16618,11 @@ async function reconcileCompletions(cfg, { home = cfg.userConfigHome(), log = ()
     }
   }
 }
+
+// Executions the store answered `execution_terminal` for in this process,
+// and those whose owed completion was already reported deferred under one.
+const TERMINAL_EXECUTIONS_NOTED = new Set();
+const TERMINAL_DEFERRAL_NOTED = new Set();
 
 // A sweep's check before it re-claims `reporter`'s execution: when a live
 // sibling process on this box holds it, the sweep leaves it (and whatever it
@@ -22925,7 +22971,7 @@ async function main() {
 // Expose the pure helpers for unit tests (the version-check logic has no I/O),
 // and only run the CLI when invoked directly — requiring this file must not
 // kick off main() and call process.exit under the test runner.
-module.exports = { openSuccessorExecution, admitSuccessorThroughRun, resumeProviderAttempt, providerAttemptSweep, gcExecutionsDue, gateNodeEquivalent, dispatchThrough, regateStageName, stageWorkflowJournal, launchedRunNamed, withdrawHeldExecution, reconcileWithdrawnExecutions, spawnCaptureSync, forceReleaseFromCli, makeFactoryAvailabilityCheck, dispatchSatisfiableWorkItem, cmdWorkRegate, cmdWorkRegateFlakes, flakeSweepPlan, coveringFlakeNodes, casFlakeRegateReservation, refreshBranchFromTrustedRef, attestationGraphOrigin, attestationOriginMatches, prepareRunAttestation, replayAttestationDebts, settleRunRecord, writeRunAttestation, dispatchableQueuePage, programQueueEntries, ladderWidth, extractOrgFlag, isCredentialAcquisition, isCredentialStoreAccess, loadedCodeCommit, makeCodeMovedNotice, codeWatchRef, codeTip, codeMovedPast, codeCheckoutReach, codePathsChanged, workerCodeIdentity, gateRescueDiagnosis, rescueDiagnosisPath, excludeRescueDiagnosisDir, nodeFloor, nodeRuntimeCheck, nodeConfirmedAbsent, verCmp, sporConnectorBound, hasCmd, COMMANDS, resolveVerb, getNodeJson, gitBlobSha, splitNodeDocuments, resolverFirstOrder, chunkPutEntries, refreshAgentsBlockIfManaged, gateApprovalState, gateIdSuffix, writeGateNode, buildGateWorkNode, gateDemoteItem, gatePromoteItem, blockerAlreadyClosed, proposalSettledMeanwhile, restoreProposal, checkProposals, healProposalTracking, proposalTrackingId, buildProposalTrackingNode, setStatusLocal, makeGateDeps, makeIntegrationDeps, runGateAndIntegration, retryOneEscalation, escalateParkedPipeline, writeEscalationRetryArtifact, acquireLocalIntegrationLease, releaseLocalIntegrationLease, integrationLeaseKey, acquireIntegrationLease, releaseIntegrationLease, gateLeaseBudgetMs, acquireLocalDispatchLock, releaseLocalDispatchLock, localDispatchLockFile, loadFactoryDefinition, runSupervisorAlive, workerAlive, pollWorkRuns, verifyRunResolution, releaseIdleLease, runGraphMatches, proposeIntegrationPR, ghPrStatus, integrationSatisfiability, resolveCmdShimNodeTarget, claimExecutionHold, implBudgetStamp, makeCompletionDeps, completionReadItem, completionCasWrite, graphEdgeMutation, replaceIfUnchanged, reconcileCompletions, dispatchWorkItem, executionReporter, openExecutionStoreFor, executionInstance, reportingGateDeps, executionCompletionDeps, renewLiveExecutions, LIVE_EXECUTIONS, HELD_REPORTERS, editProposalBody, refreshProposalAttestation, buildProposalBody, attestationSigning, launchSupervisedHarness, attestationPublicationConfig, ACCESS_CLASSES, AUTH_SUBCOMMANDS, commandAccess, createDispatchWorktree, removeDispatchWorktree };
+module.exports = { resolveNode, openSuccessorExecution, admitSuccessorThroughRun, resumeProviderAttempt, providerAttemptSweep, gcExecutionsDue, gateNodeEquivalent, dispatchThrough, regateStageName, stageWorkflowJournal, launchedRunNamed, withdrawHeldExecution, reconcileWithdrawnExecutions, spawnCaptureSync, forceReleaseFromCli, makeFactoryAvailabilityCheck, dispatchSatisfiableWorkItem, cmdWorkRegate, cmdWorkRegateFlakes, flakeSweepPlan, coveringFlakeNodes, casFlakeRegateReservation, refreshBranchFromTrustedRef, attestationGraphOrigin, attestationOriginMatches, prepareRunAttestation, replayAttestationDebts, settleRunRecord, writeRunAttestation, dispatchableQueuePage, programQueueEntries, ladderWidth, extractOrgFlag, isCredentialAcquisition, isCredentialStoreAccess, loadedCodeCommit, makeCodeMovedNotice, codeWatchRef, codeTip, codeMovedPast, codeCheckoutReach, codePathsChanged, workerCodeIdentity, gateRescueDiagnosis, rescueDiagnosisPath, excludeRescueDiagnosisDir, nodeFloor, nodeRuntimeCheck, nodeConfirmedAbsent, verCmp, sporConnectorBound, hasCmd, COMMANDS, resolveVerb, getNodeJson, gitBlobSha, splitNodeDocuments, resolverFirstOrder, chunkPutEntries, refreshAgentsBlockIfManaged, gateApprovalState, gateIdSuffix, writeGateNode, buildGateWorkNode, gateDemoteItem, gatePromoteItem, blockerAlreadyClosed, proposalSettledMeanwhile, restoreProposal, checkProposals, healProposalTracking, proposalTrackingId, buildProposalTrackingNode, setStatusLocal, makeGateDeps, makeIntegrationDeps, runGateAndIntegration, retryOneEscalation, escalateParkedPipeline, writeEscalationRetryArtifact, acquireLocalIntegrationLease, releaseLocalIntegrationLease, integrationLeaseKey, acquireIntegrationLease, releaseIntegrationLease, gateLeaseBudgetMs, acquireLocalDispatchLock, releaseLocalDispatchLock, localDispatchLockFile, loadFactoryDefinition, runSupervisorAlive, workerAlive, pollWorkRuns, verifyRunResolution, releaseIdleLease, runGraphMatches, proposeIntegrationPR, ghPrStatus, integrationSatisfiability, resolveCmdShimNodeTarget, claimExecutionHold, implBudgetStamp, makeCompletionDeps, completionReadItem, completionCasWrite, graphEdgeMutation, replaceIfUnchanged, reconcileCompletions, dispatchWorkItem, executionReporter, openExecutionStoreFor, executionInstance, reportingGateDeps, executionCompletionDeps, renewLiveExecutions, LIVE_EXECUTIONS, HELD_REPORTERS, editProposalBody, refreshProposalAttestation, buildProposalBody, attestationSigning, launchSupervisedHarness, attestationPublicationConfig, ACCESS_CLASSES, AUTH_SUBCOMMANDS, commandAccess, createDispatchWorktree, removeDispatchWorktree };
 
 if (require.main === module) {
   main()

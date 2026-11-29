@@ -1310,7 +1310,30 @@ anything is sent it is proven the way the server will read it — `git bundle
 verify` in an EMPTY repository, then both refs fetched and checked against the
 pinned commit, tree and base — and measured against the cap
 (`BUNDLE_ASSET_MAX_BYTES`, the server's own asset limit): an object over it is
-never sent. The upload is an ADDITION to the reference, never a condition of
+never sent.
+
+A full-history bundle over the cap is cut again as the **anchored** bundle
+(issue-spor-candidate-bundle-over-asset-cap-for-large-repos: a spor-server
+candidate is ~38.5 MB of history, and one snapshot of its tree alone ~33 MB,
+whatever the change; anchored, the same candidate is ~82 KB). Still no
+prerequisites, but it carries only what the sign-off diff reads: its history
+stops at the declared base — the base and every other boundary commit of
+`base..commit` are declared shallow and ride under
+`refs/spor/candidate-shallow/<candidate_id>/<n>` — and it carries blobs only for
+the paths `base..commit` changes (renames off, so both names of a rename), as a
+`sparse:oid` partial-clone filter named in the bundle's own `@filter=` header.
+It is built in a scratch repository that borrows the producing checkout's
+objects, which gains no ref, object or shallow state. A reader with no checkout
+lists the bundle's refs, writes the `candidate-shallow` shas to its `shallow`
+file, configures itself as a partial clone whose promisor it can never reach
+(only the `file` transport allowed, so a missing blob is an error, never a lazy
+fetch), and fetches with `transfer.fsckObjects`; the client proves exactly that
+before sending, down to computing `git diff base commit`. Every object is still
+content-addressed, so the commit, tree and base ancestry read as before; what
+the anchored bundle cannot answer is a range from an anchor BELOW the declared
+base. A repo whose full history fits still uploads the full-history bundle.
+
+The upload is an ADDITION to the reference, never a condition of
 it: the `file://` (or `https://`) bundle stays the `reference` byte-for-byte as
 before, and any upload failure — over the cap, a server that takes no bundle
 assets, an outage — leaves the publish standing. The candidate records exactly
@@ -1318,8 +1341,8 @@ one of:
 
 | field | shape | meaning |
 |---|---|---|
-| `asset` | `{id, uri, digest, bytes, media_type, base, uploaded_at}` | the uploaded self-contained bundle. `digest` is `sha256:` over the uploaded bytes (its own, not the reference's), `uri` the digest-pinned `spor-asset:<id>@sha256:<hex>`, `media_type` always `application/x-git-bundle`, `base` the declared base the bundle carries — what the server records as the run's first-candidate anchor when the factory sets none. An answer whose digest is not the bundle's is never recorded here |
-| `asset_error` | `{reason, code?, digest?, bytes?, max_bytes?, base, attempts, at}` | the upload was attempted and failed; `code` is `too_large` (measured here: `bytes` and `max_bytes` say by how much, and nothing was sent; or the server's own limit), `not_self_contained` (the bundle did not verify in an empty repository), or the asset error code that came back (`unsupported_media`, `verification_failed`, `offline`, …). No `asset` is written; a card reads it as `requires_full_diff` with this reason |
+| `asset` | `{id, uri, digest, bytes, media_type, base, history?, uploaded_at}` | the uploaded self-contained bundle; `history: "anchored"` when it is the anchored bundle (absent for full history). `digest` is `sha256:` over the uploaded bytes (its own, not the reference's), `uri` the digest-pinned `spor-asset:<id>@sha256:<hex>`, `media_type` always `application/x-git-bundle`, `base` the declared base the bundle carries — what the server records as the run's first-candidate anchor when the factory sets none. An answer whose digest is not the bundle's is never recorded here |
+| `asset_error` | `{reason, code?, digest?, bytes?, full_bytes?, max_bytes?, base, attempts, at}` | the upload was attempted and failed; `code` is `too_large` (measured here: even the anchored bundle is over the cap — `bytes` is its size, `full_bytes` the full-history size, `max_bytes` the cap, and nothing was sent; or the server's own limit), `not_self_contained` (the bundle did not verify in an empty repository), or the asset error code that came back (`unsupported_media`, `verification_failed`, `offline`, …). No `asset` is written; a card reads it as `requires_full_diff` with this reason |
 
 Neither field exists in local mode, or when the publish itself failed. A
 re-publish replaces both (a stale `asset_error` never sits beside a later
@@ -1347,8 +1370,22 @@ Four properties the publisher is built around:
   re-pin onto a new tree is a new candidate with its own object. A store that
   already holds the id is never overwritten — it is FETCHED and asked what it
   resolves to: our pinned commit and tree is this publish replayed (a crash
-  after a landed put, or a retry from the workspace), anything else is a
-  `publish-conflict`. Deliberately **not** a byte comparison: `git bundle
+  after a landed put, or a retry from the workspace); the pinned TREE at a
+  commit that is an ANCESTOR of the pinned one is an earlier attempt's publish
+  of this same candidate — a redo whose tip adds only empty commits — and is
+  ADOPTED (outcome `adopted`: the stored commit becomes the pin, the minted one
+  joins `commits_seen`, every later door publishes the adopted commit;
+  issue-spor-candidate-id-collides-on-same-tree-different-commit). Under
+  `both` the doors are READ before either writes, because the bundle door goes
+  first and its object can never be rewritten: the pin is the commit an
+  occupied bundle holds, else the one an occupied branch ref holds, else the
+  minted tip — so an empty bundle key beside a branch holding the earlier
+  ancestor bundles that ancestor rather than splitting the id across two
+  commits. A split an earlier pass already left (bundle at the redo's tip,
+  branch at its same-tree ancestor) is healed by FAST-FORWARDING the branch
+  ref to the bundle's commit under a compare-and-swap lease naming the
+  ancestor (outcome `advanced`; never a force — the ancestor stays reachable).
+  Anything else is a `publish-conflict`. Deliberately **not** a byte comparison: `git bundle
   create` is not byte-reproducible (threaded delta search repacks differently
   run to run), so comparing bytes would call the designed retry corruption and
   poison the id permanently. A `file://` put is a hardlink of a FINISHED temp
@@ -2108,8 +2145,8 @@ verdict shape:
 ```json
 {"verdict": "pass" | "changes_requested",
  "prior": [{"id": "F1", "status": "resolved" | "open", "note": "...",
-            "category": "correctness|unmet-condition|unrequested-mechanism — optional, only to reclassify it"}],
- "findings": [{"severity": "blocking|major|minor", "category": "correctness|unmet-condition|unrequested-mechanism",
+            "category": "correctness|unmet-condition|unrequested-mechanism|out-of-repo — optional, only to reclassify it"}],
+ "findings": [{"severity": "blocking|major|minor", "category": "correctness|unmet-condition|unrequested-mechanism|out-of-repo",
                "file": "...", "summary": "...",
                "evidence": "the command/test run and what it showed", "introduced_by_fix": true | false}]}
 ```
@@ -2408,6 +2445,34 @@ for. Categories stay prose for the prompts and a tag for the record
 (`gates.categoryTag` renders any non-default category on the fact, the ledger
 and the prior lines); the only mechanical effect is the advisory fold above,
 and pass/fail is otherwise decided exactly as before.
+
+**A condition only another repo can meet is a re-scope signal, not a blocking
+finding** (task-spor-factory-review-gate-cross-repo-acceptance-is-rescope-not-
+blocking). The run that named it held one `unmet-condition` finding open
+through every fix cycle and the rescue: the item's acceptance — the hosted
+sign-off card shows the diff — could only be met in the sibling server repo,
+so the reviewer was right that it was unmet and no commit in the factory's repo
+could ever meet it. So a finding carries a fourth `category`:
+
+- `out-of-repo`: the condition or defect is real, but its remediation lies
+  WHOLLY outside the repo the item is stamped to (the review prompt names it
+  from the record's `item_repo`) — another repo, a deploy, a tenant setting.
+  The test mirrors the removal test: if ANY change in this repo could close it,
+  it is `unmet-condition` or `correctness`.
+
+It is released exactly as unrequested mechanism is — `gates.isReleased` is the
+one predicate both doors, the ledger fold and `upgradableEntry` read — so it is
+advisory however well demonstrated, never carried as a prior, never upgradable
+by id, and a carried `unmet-condition` a reviewer reclassifies `out-of-repo` on
+its `prior` entry leaves the ledger (and the `UNMET_CONDITION_CARRY`
+short-circuit) in the same fold. Only spellings that SAY another repo map to it
+(`cross-repo`, `other-repo`, …); `re-scope`/`scope` stay the done-condition
+dispute's. The pass note names the release ("can only be closed outside this
+item's repo — a re-scope signal"), the fact carries `[…, out-of-repo]` with the
+sibling named in the summary, and the fixer is handed these under their own
+heading with the instruction to leave them — neither fix nor argue them. The
+split itself is a person's call (or triage's, before dispatch): file the
+remainder in the owning repo and wire it with `blocks`.
 
 On `changes_requested` with cycles left, the runner dispatches an implementer
 **fix cycle** — the blocking findings by id, the advisory notes, what earlier

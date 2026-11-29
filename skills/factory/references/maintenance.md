@@ -137,6 +137,13 @@ last, so a gate-passed item that never landed failed *after* every gate:
   need. The answer is not more `cycles`: sharpen the item's acceptance so the
   implementer knows where to stop, and check the fixer's commits for surface
   that should simply be deleted.
+  A finding tagged `[blocking, advisory, out-of-repo]` is real but can only be
+  closed in ANOTHER repo (a sibling service, a deploy, a tenant setting): no
+  fix cycle in this factory's repo could address it, so it is recorded and
+  never enforced. It is a re-scope signal for you, not a gate failure: file the
+  remainder as its own item in the repo that owns it and wire it with `blocks`
+  to whatever depends on it. Seeing several means items are being made
+  agent-ready with cross-repo acceptance — fix that at triage.
 
 ## "The agent says it finished, but the item is still open"
 
