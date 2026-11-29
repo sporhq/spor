@@ -1,0 +1,6 @@
+{
+  "name": "spor-live",
+  "version": "0.1.0",
+  "description": "Shadow-mode Spor sidecar: forks the session to find graph-worthy captures and shows them in a pane. Writes nothing to the graph.",
+  "types": "./types/index.d.ts"
+}
