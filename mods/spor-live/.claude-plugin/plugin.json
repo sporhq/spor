@@ -1,6 +1,14 @@
 {
   "name": "spor-live",
-  "version": "0.1.0",
-  "description": "Shadow-mode Spor sidecar: forks the session to find graph-worthy captures and shows them in a pane. Writes nothing to the graph.",
-  "types": "./types/index.d.ts"
+  "version": "0.2.0",
+  "description": "Spor sidecar: forks the session after each turn to keep the graph current. Writes captures as review-tagged nodes, matched against the graph first, and points the agent at entries it should know.",
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "showBand": {
+      "type": "boolean",
+      "title": "Show the overview above the prompt",
+      "description": "One row above the prompt with what spor live wrote and pointed at this session. The /spor-live pane keeps the full history either way.",
+      "default": true
+    }
+  }
 }

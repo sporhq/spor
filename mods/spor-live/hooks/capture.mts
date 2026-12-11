@@ -7,6 +7,7 @@ export const STEP_EVERY = 6
 const MAX_PER_CHECK = 3
 const KINDS: readonly CaptureKind[] = [
   'decision',
+  'answer',
   'dead-end',
   'deferred',
   'question',
@@ -37,6 +38,7 @@ export function buildPrompt(
     '- dead-end: an approach that was genuinely tried and failed or was abandoned, with why. The most valuable kind: it is lost unless captured now.',
     '- deferred: a specific piece of work that is still open when you answer and that someone could pick up: say what remains to be done and where. Something that broke and was then fixed, worked around or overtaken later in the session is not deferred.',
     '- question: something nobody in the session could answer that a teammate would know.',
+    '- answer: a fact, answer or decision that a named person outside the session gave, which the user relayed (a Teams reply, a meeting outcome, "Carl said ..."). Name the person and the date. When it settles an open question node whose id the session shows (question-...), end the line with `| answers <that id>`.',
     '',
     'Rules:',
     '- Each capture is ONE self-contained sentence or two: name the actual system, file or component; state the reason. No "this", "it", "the above". It must make sense with no access to this transcript.',
@@ -53,7 +55,8 @@ export function buildPrompt(
       : known.map(one => `${one.n}. [${one.kind}] ${one.text}`).join('\n'),
     '',
     'Output, one item per line, any mix of:',
-    'capture: <decision|dead-end|deferred|question> | <text>',
+    'capture: <decision|answer|dead-end|deferred|question> | <text>',
+    'capture: answer | <text> | answers <question-id>',
     'amend: <number> | <replacement text>',
     'retract: <number> | <why it no longer holds>',
     '',
@@ -62,6 +65,7 @@ export function buildPrompt(
     '',
     'Separately, and rarely: the team keeps a knowledge graph of past decisions, dead-ends, norms and open issues, and the agent has NOT been shown most of it. If the agent is, right now, at a point where that graph plausibly holds something that would change what it does next (it is about to choose between approaches the team has likely chosen between before, to try something that may be a known dead-end, to debug a failure that looks like a recurring one, or to change an area that likely has a standing rule) add ONE more line:',
     'need: <a one-line search query: the system or component by name, and the specific thing to look up>',
+    'Always add a need line when the agent is about to write open questions for people (in a doc, a ticket or a message) or to ask the user something a colleague may already have answered: search for the answer first, on the specific names involved.',
     'No need line when the agent is on routine work, when the session already shows it has the relevant history, or when the question is about the code and not about the team\'s history. Most checks have none.',
     asked.length === 0
       ? ''
@@ -99,14 +103,40 @@ export function parseSearch(stdout: string): Candidate[] {
   return out
 }
 
-// What the agent is handed: the entry's id and a dozen words of its title,
-// never its body. A wrong pointer then costs one line.
-export const MAX_POINTERS = 3
-export function pointerText(one: Candidate): string {
-  const words = one.title.split(/\s+/)
-  const title = words.length > 12 ? `${words.slice(0, 12).join(' ')}…` : one.title
+// What the agent is handed: one message per lookup, each entry as its id, a
+// dozen words of its title and why it matters now, never its body. Relevance
+// decides how many entries; the budget below only stops a runaway.
+// Characters of pointer text one context window may take (about 1,500 tokens).
+// It resets at each compaction, with the list of entries already shown.
+export const POINTER_BUDGET_CHARS = 6000
 
-  return `Spor graph pointer: ${one.id} (${title}). It may bear on what you are doing now. Run \`spor get ${one.id}\` to read it if so; otherwise ignore it.`
+export type Pick = { id: string; title: string; why: string }
+
+const shortTitle = (title: string) => {
+  const words = title.split(/\s+/)
+  return words.length > 12 ? `${words.slice(0, 12).join(' ')}…` : title
+}
+
+export function bundleText(query: string, picked: readonly Pick[]): string {
+  return [
+    `Spor graph pointers for "${query}". They may bear on what you are doing now. Run \`spor get <id>\` to read one before you act on it; ignore any that do not apply.`,
+    ...picked.map(one => `- ${one.id} (${shortTitle(one.title)}): ${one.why}`),
+  ].join('\n')
+}
+
+// The longest prefix of `picked` (the fork lists the most important first)
+// whose bundle fits in `room` characters.
+export function fitBundle(
+  query: string,
+  picked: readonly Pick[],
+  room: number,
+): { entries: Pick[]; text: string } {
+  for (let n = picked.length; n > 0; n -= 1) {
+    const text = bundleText(query, picked.slice(0, n))
+    if (text.length <= room) return { entries: picked.slice(0, n), text }
+  }
+
+  return { entries: [], text: '' }
 }
 
 // The second half of surfacing: the graph returned candidates for a need;
@@ -125,7 +155,9 @@ export function buildSurfacePrompt(
       .map(one => `- ${one.id}: ${one.title}. ${one.summary}`)
       .join('\n'),
     '',
-    'Output at most two lines:',
+    'Show every entry that clears that bar, not only the best one. Entries are atomic, so one point in the work can rest on several: a decision, the answer behind it, a rejected alternative, an open question or task. Show each of them when each changes what the agent does. Put the most important first.',
+    '',
+    'Output one line per entry shown:',
     'show: <entry id> | <one sentence: what the agent should do differently because of it>',
     '',
     'or, when none clears the bar (the usual case), exactly:',
@@ -151,7 +183,7 @@ export function parseSurface(
     if (candidates.some(one => one.id === id)) out.push({ id, why })
   }
 
-  return out.slice(0, 2)
+  return out
 }
 
 // The closing review. It reuses the check's own reply lines (amend, retract,
@@ -188,7 +220,7 @@ export function buildPrunePrompt(captures: readonly Capture[]): string {
 }
 
 export type Parsed = {
-  adds: { kind: CaptureKind; text: string }[]
+  adds: { kind: CaptureKind; text: string; answers?: string }[]
   amends: { n: number; text: string }[]
   retracts: { n: number; why: string }[]
   needs: string[]
@@ -219,7 +251,11 @@ export function parse(reply: string): Parsed {
     } else if (verb === 'capture' && head === 'none') out.isNone = true
     else if (verb === 'capture' && body !== '') {
       const kind = KINDS.find(one => one === head)
-      if (kind !== undefined) out.adds.push({ kind, text: body })
+      // An answer may end in `| answers <question-id>`.
+      const tail = /^(.*?)\s*\|\s*answers\s+(question-[a-z0-9-]+)\s*$/i.exec(body)
+      if (kind !== undefined && tail !== null)
+        out.adds.push({ kind, text: tail[1] ?? '', answers: tail[2] })
+      else if (kind !== undefined) out.adds.push({ kind, text: body })
     } else if (verb === 'amend' && body !== '' && /^\d+$/.test(head))
       out.amends.push({ n: Number(head), text: body })
     else if (verb === 'retract' && /^\d+$/.test(head))
@@ -265,6 +301,7 @@ export function apply(
         n: list.length + 1,
         kind: one.kind,
         text: one.text,
+        ...(one.answers === undefined ? {} : { answers: one.answers }),
         trigger,
         at,
         amended: 0,
