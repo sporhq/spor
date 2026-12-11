@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
 import { apply, buildPrunePrompt, parse } from './register'
-import { buildPrompt, parseSearch, parseSurface, pointerText } from './capture.mjs'
+import { bundleText, buildPrompt, parseSearch, parseSurface } from './capture.mjs'
 
 test('parse reads captures, amends, retracts and none', () => {
   expect(parse('capture: none').isNone).toBe(true)
@@ -78,7 +78,7 @@ test('a need line is read beside the captures, and a shown entry must be a candi
   ).toEqual([{ id: 'dec-a', why: 'use the async gate' }])
 })
 
-test('a lookup the fork asks for ends as a one-line pointer to the agent', async ($, on) => {
+test('a lookup the fork asks for ends as a pointer message to the agent', async ($, on) => {
   const notes: string[] = []
   let forks = 0
   on('command.register', () => ({ value: { command: 'spor-live' } }))
@@ -127,9 +127,9 @@ test('a lookup the fork asks for ends as a one-line pointer to the agent', async
 
   expect(forks).toBe(2)
   expect(notes.length).toBe(1)
-  expect(notes[0]?.startsWith('Spor graph pointer: issue-a (Expired bearer reads as a 404).')).toBe(true)
+  expect(notes[0]?.includes('- issue-a (Expired bearer reads as a 404): re-authenticate before debugging the route')).toBe(true)
   expect(parseSearch('- **find-b — x** (finding): y')).toEqual([])
-  expect(pointerText({ id: 'x', title: 'a b c d e f g h i j k l m n', summary: '' }).includes('a b c d e f g h i j k l…')).toBe(true)
+  expect(bundleText('q', [{ id: 'x', title: 'a b c d e f g h i j k l m n', why: 'w' }]).includes('a b c d e f g h i j k l…')).toBe(true)
 })
 
 test('a manual check stores the fork\'s captures and the pane lists them', async ($, on) => {
@@ -175,6 +175,7 @@ test('a manual check stores the fork\'s captures and the pane lists them', async
     },
   })
   const row = await ui.find({ type: 'Text', text: /captures only/ })
-  expect(row?.text).toBe('1. [decision] Sidecar output lands as captures only.')
+  expect(row?.text.includes('◆ decision')).toBe(true)
+  expect(row?.text.endsWith('Sidecar output lands as captures only.')).toBe(true)
   await ui.unmount()
 })
