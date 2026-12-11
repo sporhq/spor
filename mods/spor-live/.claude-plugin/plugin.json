@@ -1,6 +1,6 @@
 {
   "name": "spor-live",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Spor sidecar: forks the session after each turn to keep the graph current. Writes captures as review-tagged nodes, matched against the graph first, and points the agent at entries it should know.",
   "types": "./types/index.d.ts",
   "userConfig": {

@@ -44,6 +44,7 @@ export function buildPrompt(
     '- Each capture is ONE self-contained sentence or two: name the actual system, file or component; state the reason. No "this", "it", "the above". It must make sense with no access to this transcript.',
     '- Not captures: progress narration, what a file contains, routine steps, anything already recorded in code, commit messages or the repo docs, ideas merely floated, and plans not yet settled.',
     '- A decision still being debated is not a decision yet. Wait.',
+    '- When the user corrects an assumption the agent made about the wider system (a system is being retired, a rule no longer applies, another team owns something), capture the standing fact as a decision of its own, stated so it holds beyond this task, separate from any capture that applies it to the task at hand.',
     '- A status report is not a capture: what state a run, worker, machine or deploy was in, or what a log said, at some time on some date. This never excludes a dead-end: an approach, command or check that was tried and does not work is always worth capturing, stated as what does not work and why, not as a dated event.',
     '- If a deferred item listed below has since been done or made moot, retract it.',
     '- If a later part of the session reversed or refined a capture listed below, amend or retract it instead of adding a new one.',
@@ -66,6 +67,7 @@ export function buildPrompt(
     'Separately, and rarely: the team keeps a knowledge graph of past decisions, dead-ends, norms and open issues, and the agent has NOT been shown most of it. If the agent is, right now, at a point where that graph plausibly holds something that would change what it does next (it is about to choose between approaches the team has likely chosen between before, to try something that may be a known dead-end, to debug a failure that looks like a recurring one, or to change an area that likely has a standing rule) add ONE more line:',
     'need: <a one-line search query: the system or component by name, and the specific thing to look up>',
     'Always add a need line when the agent is about to write open questions for people (in a doc, a ticket or a message) or to ask the user something a colleague may already have answered: search for the answer first, on the specific names involved.',
+    'Always add a need line when the agent takes an existing system, service or its code as a precedent or source of truth ("the engine already does this", "port the old logic", "copy what X does"): look up that system by name and its status (being retired, replaced, or not to be copied), not only the task.',
     'No need line when the agent is on routine work, when the session already shows it has the relevant history, or when the question is about the code and not about the team\'s history. Most checks have none.',
     asked.length === 0
       ? ''

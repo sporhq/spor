@@ -179,3 +179,15 @@ test('a manual check stores the fork\'s captures and the pane lists them', async
   expect(row?.text.endsWith('Sidecar output lands as captures only.')).toBe(true)
   await ui.unmount()
 })
+
+test('the prompt asks for a lookup on a system the agent takes as precedent', () => {
+  const prompt = buildPrompt([])
+  expect(prompt.includes('precedent or source of truth')).toBe(true)
+  expect(prompt.includes('look up that system by name')).toBe(true)
+})
+
+test('the prompt captures a user correction as a standing fact of its own', () => {
+  const prompt = buildPrompt([])
+  expect(prompt.includes('corrects an assumption')).toBe(true)
+  expect(prompt.includes('separate from any capture that applies it')).toBe(true)
+})
