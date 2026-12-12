@@ -7,8 +7,8 @@ prompt-cached transcript) and asks what belongs in the Spor graph. The main
 session does not have to remember to capture anything. The same fork can ask
 for a graph lookup and hand the agent pointers to entries it should know.
 
-It is not part of the published npm package (`mods/` is not in `package.json`
-`files`), and it is Claude Code-only: the other hosts keep the command-hook
+The Claude mod itself is not installed by npm. The package includes its pure
+capture, writer and view modules for the [Codex adapter](../../adapters/codex/README.md#spor-live-opt-in). Other hosts keep the command-hook
 engines.
 
 ## Captures

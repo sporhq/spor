@@ -36,6 +36,10 @@
     "prompts/README.md",
     "hooks/",
     "adapters/",
+    "mods/spor-live/hooks/capture.mts",
+    "mods/spor-live/hooks/view.mts",
+    "mods/spor-live/hooks/writer.mts",
+
     "skills/",
     "agents/",
     "workers/",

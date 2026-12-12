@@ -22010,6 +22010,13 @@ const COMMANDS = {
     examples: ["spor brief dec-cc-zero-dep-client"],
     run: (cfg, args) => cmdCompile(cfg, "brief", args),
   },
+  live: {
+    group: "Repo scoping", parse: "raw", args: "[--list|--pair|--serve|--json] [thread-id]",
+    summary: "inspect a Codex session's local Spor Live journal",
+    help: "Run in the originating workspace. Defaults to CODEX_THREAD_ID. Use --list to find sessions, --pair for a private desktop code, --serve for browser review or --json for the full journal.",
+    examples: ["spor live", "spor live --serve"],
+    run: (cfg, args) => require("../adapters/codex/live/cli")(cfg, args),
+  },
   search: {
     group: "Repo scoping", parse: "raw", args: '"<text>"',
     summary: "free-text graph search (sugar for compile --query, digest-style)",
@@ -22908,7 +22915,7 @@ async function main() {
   // which org it routes to, once (cached), so the verb's tenant carries the
   // server's answer instead of an unknown org; no request in any other shape
   // (task-spor-client-config-tenant-unification-and-refresh).
-  if (cfg.mode() === "remote") await remote.echoBearerOrg(cfg).catch(() => null);
+  if (canon !== "live" && cfg.mode() === "remote") await remote.echoBearerOrg(cfg).catch(() => null);
 
   if (entry.parse === "raw") return await entry.run(cfg, args, verb);
 

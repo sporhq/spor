@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spor Live · History</title>
+<style>
+:root{color-scheme:light dark;--ink:light-dark(#192e2a,#e5eeeb);--dim:light-dark(#516963,#adbfba);--line:light-dark(#dce5e1,#33433e);--green:light-dark(#00674f,#6fdec0);--tint:light-dark(#e2f5ee,#193f34);--red:light-dark(#a33122,#ffa794)}
+body{margin:auto;max-width:760px;padding:clamp(14px,4vw,36px);color:var(--ink);background:light-dark(#fcfdfc,#121917);font:14px/1.48 system-ui;overflow-wrap:anywhere}
+header,nav,footer,.row{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+h1{font-size:20px;letter-spacing:-.6px;margin:0 auto 0 0}
+h1 span,b,.active{color:var(--green)}
+small,time,code,#context{font-size:12px;color:var(--dim)}
+#context{margin:4px 0 18px}
+button,input{font:inherit;color:inherit;border:1px solid var(--line);border-radius:7px;background:transparent;padding:6px 10px}
+button{cursor:pointer;font-size:13px;font-weight:550}
+button:hover,.active,b{background:var(--tint)}
+button:disabled{opacity:.55;cursor:wait}
+nav{gap:4px;border-bottom:1px solid var(--line);padding-bottom:10px}
+nav button{border:0;padding:6px 8px}
+#counts{display:grid;grid-template-columns:repeat(4,1fr);margin:18px 0;gap:6px}
+#counts div{border-left:2px solid var(--line);padding-left:9px}
+strong{font-size:22px;font-weight:550;display:block;font-variant-numeric:tabular-nums}
+article{border-bottom:1px solid var(--line);padding:16px 0}
+.row{font-size:13px;font-weight:600;text-transform:capitalize}
+time{font-weight:400;margin-left:auto}
+b{font-size:11px;padding:2px 6px;border-radius:4px}
+p{margin:7px 0}
+.error,#error{color:var(--red)}
+footer{margin-top:12px}footer button{padding:4px 9px}
+#events:empty:after{content:"No activity here yet.";display:block;color:var(--dim);margin-top:24px}
+[hidden]{display:none!important}
+</style>
+<header><h1><span>◈</span> Spor Live</h1><span id="status"></span></header>
+<p id="context"></p>
+<form hidden><p>Run <code>spor live --pair</code> in the Codex thread’s terminal. Enter its private code here. If needed, use <code>spor live --list</code> and append the thread ID to the pairing command.</p>
+<input type="password" aria-label="Pairing code" required autocomplete="off"> <button>Connect</button></form>
+<p id="error" role="alert"></p>
+<main hidden>
+<div id="counts"></div>
+<nav aria-label="Filter"></nav>
+<section id="events"></section>
+<footer><button id="check">Check now</button><button id="prune">Prune</button><small id="tokens"></small></footer>
+</main>
+<script>
+const $ = selector => document.querySelector(selector);
+const embedded = window.parent !== window;
+let code = embedded ? "" : location.hash.slice(1);
+let filter = "All", data, pending = false, seq = 0;
+const requests = new Map();
+function rpc(method, params) {
+  return new Promise((resolve,reject) => {
+    const id = ++seq;
+    const timeout = setTimeout(() => { requests.delete(id); reject(Error()); }, 120000);
+    requests.set(id, msg => {
+      clearTimeout(timeout);
+      if (msg.error || msg.result?.isError) reject(Error());
+      else resolve(msg.result);
+    });
+    parent.postMessage({jsonrpc:"2.0",id,method,params},"*");
+  });
+}
+window.addEventListener("message", e => {
+  if (!embedded || e.source !== parent || !requests.has(e.data?.id)) return;
+  requests.get(e.data.id)(e.data);
+  requests.delete(e.data.id);
+});
+function add(el, tag, text, cls="") {
+  const node = document.createElement(tag);
+  node.className = cls;
+  node.textContent = text;
+  el.append(node);
+  return node;
+}
+function render() {
+  const {summary:a,checks,captures,needs,workspace,mode,session,busy} = data;
+  $("main").hidden = false;
+  $("form").hidden = true;
+  $("#status").textContent = busy ? "Checking…" : "● Connected";
+  $("#context").textContent = [mode === "remote" ? "Hosted" : "Local",workspace,session].join(" · ");
+  $("#tokens").textContent = a.uncachedTokens + " uncached input · " + a.outputTokens + " output tokens";
+  $("#counts").replaceChildren();
+  for (const [label,num] of [["Written",a.written],["Known",a.known],["Shadow",a.unwritten],["Failed",captures.filter(c=>c.writeError).length]]) {
+    const div = add($("#counts"),"div","");
+    add(div,"strong",num,label==="Failed" && num ? "error":"");
+    add(div,"small",label);
+  }
+  $("nav").replaceChildren();
+  const events = $("#events");
+  events.replaceChildren();
+  for (const name of ["All","Captures","Lookups","Checks","Errors"]) {
+    const button = add($("nav"),"button",name,filter===name?"active":"");
+    button.setAttribute("aria-pressed",filter===name);
+    button.onclick = () => { filter=name; render(); };
+  }
+  const rows = [...captures,...needs,...checks].sort((a,b)=>b.at-a.at);
+  for (const r of rows) {
+    const type = r.kind ? "Captures" : r.query ? "Lookups" : "Checks";
+    const error = r.writeError || r.failed || (r.outcome !== "ok" && r.outcome);
+    if (filter!=="All" && filter!==type && !(filter==="Errors" && error)) continue;
+    const card = add(events,"article","");
+    const head = add(card,"div","","row");
+    add(head,"span",r.kind || (r.query ? "Graph lookup" : r.trigger+" check"));
+    if (r.kind) add(head,"b",error?"Failed":r.retracted?"Retracted":r.accepted?"Accepted":r.matchedId?"Known":r.nodeId?"Written":"Shadow",error?"error":"");
+    const time = add(head,"time",new Date(r.at).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"}));
+    time.title = new Date(r.at).toLocaleString();
+    add(card,"p",r.text || r.query || (r.added+" added · "+r.amended+" amended · "+r.retracted+" retracted · "+r.latencyMs+" ms"));
+    if (r.nodeId || r.matchedId) add(card,"code",r.nodeId || r.matchedId);
+    if (r.query) add(card,"small",(r.found || 0)+" results · "+ (r.shown?.join(", ") || "No pointers"));
+    if (r.retracted) add(card,"p",r.retracted);
+    if (error) add(card,"p",error,"error");
+    if (r.kind && !r.accepted && !r.matchedId && (!r.retracted || error)) {
+      const controls = add(card,"footer","");
+      for (const name of (error?["Retry"]:["Accept","Reject"])) {
+        const button = add(controls,"button",name);
+        button.onclick = () => refresh(name.toLowerCase(),r.n);
+      }
+    }
+  }
+  document.querySelectorAll("footer button").forEach(b=>b.disabled=busy);
+}
+async function refresh(action="read",n) {
+  if (pending || !code) return;
+  pending = true;
+  if (action !== "read") {
+    $("#status").textContent = "Working…";
+    document.querySelectorAll("footer button").forEach(b=>b.disabled=true);
+  }
+  try {
+    const args = {code,action,n};
+    const next = embedded ?
+      (await rpc("tools/call",{name:"spor_live_review",arguments:args})).structuredContent :
+      await (await fetch("/review",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(args)})).json();
+    if (!next?.summary) throw Error();
+    $("#error").textContent="";
+    if ($("#status").textContent==="Unavailable" || action!=="read" || JSON.stringify(data)!==JSON.stringify(next)) { data=next; render(); }
+  } catch {
+    if (data) render();
+    $("#status").textContent="Unavailable";
+    $("#error").textContent="Could not load this session. Check the pairing code or reconnect to Spor Live.";
+    if (!data) { code=""; $("form").hidden=false; }
+  } finally { pending=false; }
+}
+$("form").onsubmit = e => { e.preventDefault(); code=$("input").value.trim(); refresh(); };
+$("#check").onclick=()=>refresh("check");
+$("#prune").onclick=()=>refresh("prune");
+async function start() {
+  if (embedded) {
+    await rpc("ui/initialize",{appInfo:{name:"Spor Live",version:"1.0.0"},appCapabilities:{},protocolVersion:"2026-01-26"});
+    parent.postMessage({jsonrpc:"2.0",method:"ui/notifications/initialized"},"*");
+  }
+  $("form").hidden=!!code;
+  await refresh();
+  setInterval(()=>{if(!document.hidden)refresh();},2000);
+}
+start().catch(()=>$("#error").textContent="Unable to connect to the host.");
+</script></html>

@@ -88,3 +88,65 @@ is just a manifest over `bin/spor-hook.js`.
   url = "https://spor.example.com/mcp"
   bearer_token_env_var = "SPOR_TOKEN"
   ```
+
+## Spor Live (opt in)
+
+Use Node 22.18+ with native TypeScript stripping and a signed-in Codex CLI.
+The footer uses the experimental custom status line API tested against Codex
+0.177.1. Install from this checkout with `node bin/spor.js install codex`.
+Keep the checkout available for the hooks. Enable Spor in the target repo
+with `spor enable` if needed.
+
+Launch Codex in that repo with the following environment.
+
+```sh
+SPOR_LIVE=1 codex --enable tui_extensions_statusline
+```
+
+Open `/statusline`, choose a status line provider and select **Spor Live**.
+For persistent selection across launches, enable **Custom status line** in
+`/experimental` and restart. Keep SPOR_LIVE set on launches that should
+capture. The selected provider replaces the built-in footer. It returns an
+empty footer for threads without an active journal.
+
+- **History ↗** opens the thread's browser view on the Codex host. This
+  requires a terminal with link support and browser access to that host's
+  loopback interface. The server stops with the MCP process.
+- **Desktop** hosts supporting MCP App thread tabs can open **Spor Live
+  history**. Run `spor live --pair` in the originating workspace and enter
+  the code in the pane. Treat the code and browser URL as private. They
+  authorize review actions, including graph writes. The pane never guesses
+  a thread. Set SPOR_LIVE in the environment of the process launching Codex.
+- **CLI** runs independently of the footer. Use `spor live` for a summary,
+  `spor live --json` for details or `spor live --serve` for browser review.
+  Run from the same directory as the session. Outside a Codex shell, use
+  `spor live --list` then supply the thread ID, e.g. `spor live --serve ID`.
+  Use `node /path/to/checkout/bin/spor.js` in place of `spor` if your
+  global CLI is older.
+
+### Capture and review
+
+Live replaces the normal capture nudge and paid Stop distillation in that
+Codex process. Each Stop and every sixth tool completion queues a background
+check. Concurrent triggers coalesce. Each check sends up to 24,000 characters
+of recent user and assistant messages to a separate ephemeral, read-only
+`codex exec` in a temporary directory, using `gpt-5.4-mini` by default
+(override with SPOR_LIVE_MODEL). Checks, duplicate matching and pointer
+selection consume model usage. No model call runs in the foreground hook.
+Graph pointers are delivered on the next prompt. SPOR_LIVE_SURFACE=0
+disables new pointer lookups.
+
+**Shadow mode is the default.** Accept searches for a matching node before
+publishing. Reject dismisses a suggestion or retracts a previously written
+capture. Matches never modify the original. Retry reattempts a failed write.
+Check now runs an extra check. Prune asks the model to amend or retract
+unreviewed captures and may update the graph in automatic mode.
+
+SPOR_LIVE_WRITE=1 enables automatic writes, amendments and retractions.
+Both modes use the originating workspace's Spor CLI configuration. Hosted
+lookups send search text to the configured server even in shadow mode.
+The journal, pairing records and transcript path stay on the Codex host,
+under the personal Spor home in `journal/live/codex/`. Access is scoped by
+workspace, graph, credentials and thread. A credential change starts a new
+journal. Remove the corresponding journal files and pairing record after
+closing Codex to clear history. No remote history sync is performed.

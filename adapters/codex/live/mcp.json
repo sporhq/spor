@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "spor-live": {
+      "command": "node",
+      "cwd": "./",
+      "env_vars": [
+        "CODEX_HOME", "XDG_CONFIG_HOME",
+        "SPOR_LIVE", "SPOR_LIVE_MODEL", "SPOR_LIVE_WRITE", "SPOR_LIVE_SURFACE",
+        "SPOR_HOME", "SPOR_MODE", "SPOR_ENABLED", "SPOR_ORG", "SPOR_SERVER", "SPOR_TOKEN",
+        "SUBSTRATE_HOME", "SUBSTRATE_MODE", "SUBSTRATE_ENABLED", "SUBSTRATE_ORG", "SUBSTRATE_SERVER", "SUBSTRATE_TOKEN"
+      ],
+      "args": ["./adapters/codex/live/server.js"]
+    }
+  }
+}
