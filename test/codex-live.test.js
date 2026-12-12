@@ -137,6 +137,11 @@ live("real Stop hook launches detached shadow check and suppresses recursive cla
   fs.mkdirSync(path.join(home, "nodes"));
   fs.writeFileSync(path.join(s.cwd, "codex"), `#!/bin/sh
 [ "$SPOR_DISTILLING" = 1 ] || exit 2
+if [ "$1" = mcp ]; then
+  echo '[{"name":"unrelated-server","enabled":true,"transport":{"env":{"TOKEN":"private"}}}]'
+  exit 0
+fi
+printf '%s\\n' "$@" > "$SPOR_HOME/worker-args"
 grep -q 'Scope the journal by workspace' || exit 3
 echo '{"type":"item.completed","item":{"type":"agent_message","text":"${sample}"}}'
 echo '{"type":"turn.completed","usage":{"input_tokens":60,"cached_input_tokens":20,"output_tokens":10}}'
@@ -154,6 +159,14 @@ echo '{"type":"turn.completed","usage":{"input_tokens":60,"cached_input_tokens":
   assert.equal(state.checks[0].uncachedInputTokens,40);
   assert.equal(state.captures[0].nodeId,undefined);
   assert.equal(state.captures[0].trigger,"turn");
+  const args = fs.readFileSync(path.join(home, "worker-args"), "utf8").trim().split("\n");
+  assert.equal(args[0], "exec");
+  assert.ok(!args.includes("--ignore-user-config"));
+  assert.ok(!args.includes("--model"));
+  assert.ok(!args.join(" ").includes("private"));
+  for (const flag of ["plugins", "hooks", "shell_tool"])
+    assert.ok(args.some((arg, i) => arg === "--disable" && args[i + 1] === flag));
+  assert.ok(args.includes("mcp_servers.unrelated-server.enabled=false"));
 });
 
 live("stored tenant refresh maintains history without crossing account boundaries", t => {
@@ -173,4 +186,31 @@ live("stored tenant refresh maintains history without crossing account boundarie
   const foreign = key();
   tenant.token = "another";
   assert.notEqual(key(), foreign);
+});
+
+live("model override keeps native provider config and failed MCP inventory prevents execution", {
+  skip: process.platform === "win32" && "test backend is a POSIX executable",
+}, t => {
+  const { work } = require("../adapters/codex/live/worker");
+  const { s, home } = fixture(t, { SPOR_LIVE_MODEL: "test-model" });
+  process.env.PATH = s.cwd + path.delimiter + process.env.PATH;
+  process.env.CODEX_HOME = home;
+  fs.writeFileSync(path.join(s.cwd, "codex"), `#!/bin/sh
+if [ "$1" = mcp ]; then
+  if [ -f "$CODEX_HOME/bad" ]; then echo "invalid"; else echo "[]"; fi
+  exit 0
+fi
+printf '%s\\n' "$@" >> "$CODEX_HOME/argv"
+echo '{"type":"item.completed","item":{"type":"agent_message","text":"capture: none"}}'
+`, {mode:0o700});
+  work(s, "check");
+  const log = path.join(home, "argv");
+  const args = fs.readFileSync(log, "utf8");
+  assert.match(args, /--model\ntest-model\n/);
+  assert.doesNotMatch(args, /ignore-user-config|model_provider/);
+  assert.equal(store.read(s).checks[0].outcome, "ok");
+  fs.writeFileSync(path.join(home, "bad"), "");
+  work(s, "check");
+  assert.match(store.read(s).checks[1].outcome, /Cannot isolate/);
+  assert.equal(fs.readFileSync(log, "utf8"), args);
 });

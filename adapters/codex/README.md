@@ -91,7 +91,8 @@ is just a manifest over `bin/spor-hook.js`.
 
 ## Spor Live (opt in)
 
-Use Node 22.18+ with native TypeScript stripping and a signed-in Codex CLI.
+Use Node 22.18+ with native TypeScript stripping and a Codex CLI with a working
+model provider. A custom provider can supply its own authentication.
 The footer uses the experimental custom status line API tested against Codex
 0.177.1. Install from this checkout with `node bin/spor.js install codex`.
 Keep the checkout available for the hooks. Enable Spor in the target repo
@@ -129,14 +130,44 @@ Once a hook registers the thread, the History link appears.
   Use `node /path/to/checkout/bin/spor.js` in place of `spor` if your
   global CLI is older.
 
+### Desktop with an exe.dev provider
+
+In an attached exe.dev VM with the LLM integration enabled, this is a tested
+user config for the [exe.dev gateway](https://exe.dev/docs/integrations-llm).
+Choose a model available to your integration.
+
+```toml
+model_provider = "exe-llm"
+model = "gpt-6.2-sol"
+
+[model_providers.exe-llm]
+name = "exe-llm"
+base_url = "https://llm.int.exe.xyz/v1"
+wire_api = "responses"
+requires_openai_auth = false
+```
+
+Install the adapter in the same profile that Desktop uses. Review and trust
+the four Spor user commands in Codex's `/hooks` menu. Start Desktop with
+`SPOR_LIVE=1` and both `node` and `codex` on PATH. Open a new Codex thread
+in an enabled workspace. After sending a prompt, open **New tab → Spor Live
+history** and pair using the CLI instructions above. The first turn check
+runs automatically after the reply. A decision appears in shadow mode until
+you accept it. Check the **Errors** filter for provider or inventory failures.
+
 ### Capture and review
 
 Live replaces the normal capture nudge and paid Stop distillation in that
 Codex process. Each Stop and every sixth tool completion queues a background
 check. Concurrent triggers coalesce. Each check sends up to 24,000 characters
 of recent user and assistant messages to a separate ephemeral, read-only
-`codex exec` in a temporary directory, using `gpt-5.4-mini` by default
-(override with SPOR_LIVE_MODEL). Checks, duplicate matching and pointer
+`codex exec` in a temporary directory. It uses the provider, authentication
+and model from the Codex user config in `$CODEX_HOME/config.toml` (normally
+`~/.codex/config.toml`). Set `SPOR_LIVE_MODEL` to override only the model.
+A model selected just for the foreground chat does not change this default.
+The worker disables hooks, plugins and the shell tool. It uses
+`codex mcp list --json` to disable each configured MCP server and skips the
+model call if it cannot read the inventory. Checks, duplicate matching and pointer
 selection consume model usage. No model call runs in the foreground hook.
 Graph pointers are delivered on the next prompt. SPOR_LIVE_SURFACE=0
 disables new pointer lookups.

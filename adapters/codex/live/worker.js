@@ -29,15 +29,36 @@ function transcript(file) {
   } finally { fs.closeSync(fd); }
 }
 
+// Let Codex resolve its own user-level provider, model and authentication.
+// A blank mcp_servers table merges with the user's table, so explicitly
+// disable each server. Never pass the inventory's credentials on argv.
+function classifierArgs(cwd, env) {
+  const isolation = ["--disable", "hooks", "--disable", "plugins"];
+  const list = spawnSync("codex", ["mcp", "list", "--json", ...isolation], {
+    cwd, env, encoding: "utf8", timeout: 10000, killSignal: "SIGKILL",
+  });
+  const inventoryError = "Cannot isolate Codex MCP servers. Check codex mcp list --json.";
+  if (list.status !== 0) throw Error(inventoryError);
+  let servers;
+  try { servers = JSON.parse(list.stdout); } catch { throw Error(inventoryError); }
+  if (!Array.isArray(servers)) throw Error(inventoryError);
+  const args = ["exec", "--ephemeral", ...isolation, "--disable", "shell_tool",
+    "--skip-git-repo-check", "--sandbox", "read-only", "--json", "-c", "notify=[]"];
+  for (const server of servers) {
+    if (!/^[a-zA-Z0-9_-]+$/.test(server?.name || "")) throw Error(inventoryError);
+    args.push("-c", "mcp_servers." + server.name + ".enabled=false");
+  }
+  if (env.SPOR_LIVE_MODEL) args.push("--model", env.SPOR_LIVE_MODEL);
+  return [...args, "-"];
+}
+
 function model(prompt, stats) {
   const temp = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "spor-live-"));
   try {
     const env = { ...process.env, SPOR_DISTILLING: "1", SPOR_LIVE: "0" };
     delete env.SPOR_TOKEN;
     delete env.SUBSTRATE_TOKEN;
-    const result = spawnSync("codex", ["exec", "--ephemeral", "--ignore-user-config",
-      "--skip-git-repo-check", "--sandbox", "read-only", "--json",
-      "--model", process.env.SPOR_LIVE_MODEL || "gpt-5.4-mini", "-"], {
+    const result = spawnSync("codex", classifierArgs(temp, env), {
       cwd: temp, input: prompt, encoding: "utf8", timeout: 90000, killSignal: "SIGKILL",
       env,
     });
