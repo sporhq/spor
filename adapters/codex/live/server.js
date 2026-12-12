@@ -51,7 +51,11 @@ async function review({ code, action = "read", n }) {
 function footer(thread, origin) {
   if (!thread?.workspace?.cwd || !thread.id || !process.features.typescript) return null;
   const s = store.scope(thread.workspace.cwd, thread.id);
-  if (!s || !fs.existsSync(s.base + ".json")) return null;
+  if (!s) return null;
+  if (!fs.existsSync(s.base + ".json")) {
+    const hint = process.env.SPOR_LIVE === "1" ? "waiting for first hook" : "start with SPOR_LIVE=1";
+    return { type: "text", children: ["◈ Spor Live · " + hint] };
+  }
   const { summary: a, busy, checks } = snapshot(s);
   const text = value => ({ type: "text", props: { maxLines: 1 }, children: [value] });
   const children = [text("◈ Spor " + (busy ? "checking" : "Live")),
@@ -119,7 +123,7 @@ async function respond(method, params = {}) {
         const thread = params._meta?.["com.openai/codex-statusline-state"]?.thread;
         try {
           const tree = footer(thread, "");
-          if (tree) {
+          if (tree?.type === "row") {
             browser ??= listen();
             tree.children[1].props.href = (await browser).origin + tree.children[1].props.href;
           }

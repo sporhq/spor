@@ -103,11 +103,16 @@ Launch Codex in that repo with the following environment.
 SPOR_LIVE=1 codex --enable tui_extensions_statusline
 ```
 
-Open `/statusline`, choose a status line provider and select **Spor Live**.
+Open `/statusline`, select **Choose a status line provider**, then
+**Spor Live · spor@spor**. Press Escape to return to the prompt.
+If only the default provider appears, check `codex plugin marketplace list`
+and `codex mcp list`. The spor marketplace must point to this checkout and
+the MCP inventory must include `spor-live`. To switch from another checkout,
+run `codex plugin marketplace remove spor` and repeat the install above.
 For persistent selection across launches, enable **Custom status line** in
 `/experimental` and restart. Keep SPOR_LIVE set on launches that should
-capture. The selected provider replaces the built-in footer. It returns an
-empty footer for threads without an active journal.
+capture. The selected provider replaces the built-in footer. Before the first hook runs, the footer shows a waiting message.
+Once a hook registers the thread, the History link appears.
 
 - **History ↗** opens the thread's browser view on the Codex host. This
   requires a terminal with link support and browser access to that host's
@@ -147,6 +152,6 @@ Both modes use the originating workspace's Spor CLI configuration. Hosted
 lookups send search text to the configured server even in shadow mode.
 The journal, pairing records and transcript path stay on the Codex host,
 under the personal Spor home in `journal/live/codex/`. Access is scoped by
-workspace, graph, credentials and thread. A credential change starts a new
-journal. Remove the corresponding journal files and pairing record after
+workspace, graph, account and thread. Refreshing a stored account keeps its
+journal. A different account or an unrecognized bearer gets a separate journal. Remove the corresponding journal files and pairing record after
 closing Codex to clear history. No remote history sync is performed.

@@ -15,6 +15,7 @@ button:hover,.active,b{background:var(--tint)}
 button:disabled{opacity:.55;cursor:wait}
 nav{gap:4px;border-bottom:1px solid var(--line);padding-bottom:10px}
 nav button{border:0;padding:6px 8px}
+@media(max-width:360px){nav button{font-size:12px;padding:6px 4px}}
 #counts{display:grid;grid-template-columns:repeat(4,1fr);margin:18px 0;gap:6px}
 #counts div{border-left:2px solid var(--line);padding-left:9px}
 strong{font-size:22px;font-weight:550;display:block;font-variant-numeric:tabular-nums}
@@ -30,8 +31,8 @@ footer{margin-top:12px}footer button{padding:4px 9px}
 </style>
 <header><h1><span>◈</span> Spor Live</h1><span id="status"></span></header>
 <p id="context"></p>
-<form hidden><p>Run <code>spor live --pair</code> in the Codex thread’s terminal. Enter its private code here. If needed, use <code>spor live --list</code> and append the thread ID to the pairing command.</p>
-<input type="password" aria-label="Pairing code" required autocomplete="off"> <button>Connect</button></form>
+<section id="pair" hidden><p>Run <code>spor live --pair</code> in the Codex thread’s terminal. Enter its private code here. If needed, use <code>spor live --list</code> and append the thread ID to the pairing command.</p>
+<input type="password" aria-label="Pairing code" required autocomplete="off"> <button id="connect" type="button">Connect</button></section>
 <p id="error" role="alert"></p>
 <main hidden>
 <div id="counts"></div>
@@ -72,7 +73,7 @@ function add(el, tag, text, cls="") {
 function render() {
   const {summary:a,checks,captures,needs,workspace,mode,session,busy} = data;
   $("main").hidden = false;
-  $("form").hidden = true;
+  $("#pair").hidden = true;
   $("#status").textContent = busy ? "Checking…" : "● Connected";
   $("#context").textContent = [mode === "remote" ? "Hosted" : "Local",workspace,session].join(" · ");
   $("#tokens").textContent = a.uncachedTokens + " uncached input · " + a.outputTokens + " output tokens";
@@ -135,10 +136,18 @@ async function refresh(action="read",n) {
     if (data) render();
     $("#status").textContent="Unavailable";
     $("#error").textContent="Could not load this session. Check the pairing code or reconnect to Spor Live.";
-    if (!data) { code=""; $("form").hidden=false; }
+    if (!data) { code=""; $("#pair").hidden=false; }
   } finally { pending=false; }
 }
-$("form").onsubmit = e => { e.preventDefault(); code=$("input").value.trim(); refresh(); };
+// Embedded hosts may allow scripts but block form submission.
+$("#connect").onclick = () => {
+  code = $("input").value.trim();
+  if (code) refresh();
+  else $("input").reportValidity();
+};
+$("input").onkeydown = event => {
+  if (event.key === "Enter") $("#connect").click();
+};
 $("#check").onclick=()=>refresh("check");
 $("#prune").onclick=()=>refresh("prune");
 async function start() {
@@ -146,7 +155,7 @@ async function start() {
     await rpc("ui/initialize",{appInfo:{name:"Spor Live",version:"1.0.0"},appCapabilities:{},protocolVersion:"2026-01-26"});
     parent.postMessage({jsonrpc:"2.0",method:"ui/notifications/initialized"},"*");
   }
-  $("form").hidden=!!code;
+  $("#pair").hidden=!!code;
   await refresh();
   setInterval(()=>{if(!document.hidden)refresh();},2000);
 }

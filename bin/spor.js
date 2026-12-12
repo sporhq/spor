@@ -8960,8 +8960,13 @@ function installCodex(scope, dryRun, cfg = null) {
     return 1;
   }
   const mp = spawnCaptureSync(cmd, mpArgs, { cwd: ROOT, timeout: 60000 });
-  if (mp.status !== 0 && !/already|exists|known/i.test((mp.stderr || "") + (mp.stdout || ""))) {
-    err(`codex plugin marketplace add failed: ${(mp.stderr || mp.stdout || "").trim() || "unknown error"}`);
+  // Codex exits successfully for an existing registration at the same path.
+  // "already added from a different source" would install the wrong checkout.
+  if (mp.status !== 0) {
+    const message = (mp.stderr || mp.stdout || "").trim();
+    err(`codex plugin marketplace add failed: ${message || "unknown error"}`);
+    if (/different source/i.test(message))
+      err(`To switch to ${ROOT}, run 'codex plugin marketplace remove spor' and retry this install.`);
     return 1;
   }
   const plugin = spawnPortableSync(cmd, pluginArgs, { stdio: "inherit" });

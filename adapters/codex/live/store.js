@@ -18,7 +18,12 @@ function scope(cwd, session, cfg = loadConfig({ cwd })) {
       !cfg.enabled() || cfg.tenantError()) return null;
   cwd = fs.realpathSync(cwd);
   const dir = path.join(cfg.userConfigHome(), "journal", "live", "codex");
-  const key = hash([cwd, cfg.graphHome(), cfg.server(), cfg.tenant()?.org, hash(cfg.token()), session]);
+  // A stored credential refresh must not orphan the active thread. For a
+  // foreign bearer we cannot infer a user, so keep it isolated by token.
+  const tenant = cfg.tenant();
+  const identity = tenant?.key && tenant.org && (tenant.person || tenant.email)
+    ? [tenant.key, tenant.person || tenant.email] : hash(cfg.token());
+  const key = hash([cwd, cfg.graphHome(), cfg.server(), tenant?.org, identity, session]);
   return { cwd, session, dir, key, mode: cfg.mode(), base: path.join(dir, key) };
 }
 

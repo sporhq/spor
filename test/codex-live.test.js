@@ -46,7 +46,9 @@ live("isolated local graph, shadow review, lookup delivery, CLI and footer", t =
   assert.equal(store.hook(cfg, "prompt-context", payload), undefined);
   const thread = { id: s.session, workspace: { cwd: s.cwd } };
   assert.match(JSON.stringify(server.footer(thread, "http://localhost")), /1 shadow/);
-  assert.equal(server.footer({ ...thread, id: "thread-B" }, ""), null);
+  const waiting = server.footer({ ...thread, id: "thread-B" }, "");
+  assert.match(JSON.stringify(waiting), /waiting for first hook/);
+  assert.ok(!JSON.stringify(waiting).includes(code));
   const invoke = (...args) => execFileSync(process.execPath, [cli, "live", ...args], { cwd: s.cwd, encoding: "utf8" });
   assert.equal(invoke("--pair").trim(), code);
   work(s, "accept", 1, () => "new: 1");
@@ -152,4 +154,23 @@ echo '{"type":"turn.completed","usage":{"input_tokens":60,"cached_input_tokens":
   assert.equal(state.checks[0].uncachedInputTokens,40);
   assert.equal(state.captures[0].nodeId,undefined);
   assert.equal(state.captures[0].trigger,"turn");
+});
+
+live("stored tenant refresh maintains history without crossing account boundaries", t => {
+  const { s, cfg } = fixture(t);
+  const tenant = { key: "team", org: "team", person: "person-one", token: "first" };
+  cfg.tenant = () => tenant;
+  const key = () => store.scope(s.cwd, s.session, cfg).key;
+  const original = key();
+  tenant.token = "refreshed";
+  assert.equal(key(), original);
+  tenant.person = "person-two";
+  assert.notEqual(key(), original);
+  tenant.person = "person-one";
+  tenant.org = "other";
+  assert.notEqual(key(), original);
+  tenant.key = null;
+  const foreign = key();
+  tenant.token = "another";
+  assert.notEqual(key(), foreign);
 });
