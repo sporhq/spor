@@ -8960,8 +8960,13 @@ function installCodex(scope, dryRun, cfg = null) {
     return 1;
   }
   const mp = spawnCaptureSync(cmd, mpArgs, { cwd: ROOT, timeout: 60000 });
-  if (mp.status !== 0 && !/already|exists|known/i.test((mp.stderr || "") + (mp.stdout || ""))) {
-    err(`codex plugin marketplace add failed: ${(mp.stderr || mp.stdout || "").trim() || "unknown error"}`);
+  // Codex exits successfully for an existing registration at the same path.
+  // "already added from a different source" would install the wrong checkout.
+  if (mp.status !== 0) {
+    const message = (mp.stderr || mp.stdout || "").trim();
+    err(`codex plugin marketplace add failed: ${message || "unknown error"}`);
+    if (/different source/i.test(message))
+      err(`To switch to ${ROOT}, run 'codex plugin marketplace remove spor' and retry this install.`);
     return 1;
   }
   const plugin = spawnPortableSync(cmd, pluginArgs, { stdio: "inherit" });
@@ -22010,6 +22015,13 @@ const COMMANDS = {
     examples: ["spor brief dec-cc-zero-dep-client"],
     run: (cfg, args) => cmdCompile(cfg, "brief", args),
   },
+  live: {
+    group: "Repo scoping", parse: "raw", args: "[--list|--pair|--serve|--json] [thread-id]",
+    summary: "inspect a Codex session's local Spor Live journal",
+    help: "Run in the originating workspace. Defaults to CODEX_THREAD_ID. Use --list to find sessions, --pair for a private desktop code, --serve for browser review or --json for the full journal.",
+    examples: ["spor live", "spor live --serve"],
+    run: (cfg, args) => require("../adapters/codex/live/cli")(cfg, args),
+  },
   search: {
     group: "Repo scoping", parse: "raw", args: '"<text>"',
     summary: "free-text graph search (sugar for compile --query, digest-style)",
@@ -22908,7 +22920,7 @@ async function main() {
   // which org it routes to, once (cached), so the verb's tenant carries the
   // server's answer instead of an unknown org; no request in any other shape
   // (task-spor-client-config-tenant-unification-and-refresh).
-  if (cfg.mode() === "remote") await remote.echoBearerOrg(cfg).catch(() => null);
+  if (canon !== "live" && cfg.mode() === "remote") await remote.echoBearerOrg(cfg).catch(() => null);
 
   if (entry.parse === "raw") return await entry.run(cfg, args, verb);
 

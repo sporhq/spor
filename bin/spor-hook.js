@@ -192,6 +192,14 @@ async function main() {
   // `enabled:false` / `mode:off` makes every hook a no-op (exit 0, no output)
   // so an unrelated side project doesn't pollute the shared graph neighborhood;
   // default-enabled, so a repo without config is byte-identical to before.
+  // These overrides live only in this hook process and its debounce watcher.
+  // Live replaces both paid capture paths, while lease and journal work continues.
+  const live = host === "codex" && process.env.SPOR_LIVE === "1" &&
+    process.features.typescript && !u.isSystemSession() && payload.session_id;
+  if (live) {
+    process.env.SPOR_DISTILL = "0";
+    process.env.SPOR_NUDGE = "0";
+  }
   const cfg = u.useConfig({ cwd: payload.cwd || process.cwd(), host });
   if (cfg.warnings.length) {
     try {
@@ -220,6 +228,13 @@ async function main() {
   // null tenant would otherwise resolve LOCAL mode and quietly distill into the
   // personal graph home. Journaled, since a hook can only fail silently.
   if (tenantRefused(cfg)) return;
+
+  let pointers;
+  if (live) {
+    try {
+      pointers = require("../adapters/codex/live/store").hook(cfg, event, payload);
+    } catch { /* Live is optional. Preserve normal hook behavior on failure. */ }
+  }
 
   // Debounced distill: spool the payload and hand off to a per-session
   // watcher (one at a time — the lock holds the watcher's pid; stale locks
@@ -266,7 +281,13 @@ async function main() {
   }
 
   const engine = ENGINES[event]();
-  const out = await engine(payload);
+  let out = await engine(payload);
+  if (pointers) {
+    out ??= {};
+    out.hookSpecificOutput ??= {};
+    const output = out.hookSpecificOutput;
+    output.additionalContext = [output.additionalContext, pointers].filter(Boolean).join("\n");
+  }
   if (!out) return;
   emit(out, payload, host);
 }

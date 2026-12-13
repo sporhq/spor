@@ -1524,6 +1524,16 @@ test('install --server alone writes a flat server key, keeping existing keys and
   if (process.platform !== 'win32') assert.strictEqual(fs.statSync(cf).mode & 0o777, 0o640);
 });
 
+test('install codex refuses to mix hooks with a different marketplace checkout', () => {
+  const home = scratchHome();
+  const r = run(['install', 'codex'], { ...codexInstallEnv(home),
+    CODEX_FAIL_MARKETPLACE: "marketplace 'spor' is already added from a different source" });
+  assert.strictEqual(r.status, 1);
+  assert.match(r.stderr, /codex plugin marketplace remove spor/);
+  assert.doesNotMatch(codexLog(home), /^plugin add spor@spor$/m);
+  assert.ok(!fs.existsSync(path.join(home, '.codex', 'hooks.json')));
+});
+
 test('install codex stops before hook guidance when marketplace registration fails', () => {
   const home = scratchHome();
   const r = run(['install', 'codex'], { ...codexInstallEnv(home), CODEX_FAIL_MARKETPLACE: 'boom' });

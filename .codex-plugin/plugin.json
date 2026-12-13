@@ -18,6 +18,7 @@
     "provenance"
   ],
   "skills": "./skills/",
+  "mcpServers": "./adapters/codex/live/mcp.json",
   "interface": {
     "displayName": "Spor Context Compiler",
     "shortDescription": "Graph-backed briefings, captures, and queue triage for Codex.",
